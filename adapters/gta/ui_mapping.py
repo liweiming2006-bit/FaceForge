@@ -94,4 +94,30 @@ def format_gtao_card(params: dict) -> str:
     if len(feats) > 19:
         lines.append(f"  - [FiveM only] neck_thickness (idx 19): {feats[19]:+.3f}")
 
+    app = params.get("appearance")
+    if isinstance(app, dict):
+        lines.append("")
+        lines.append("Appearance (Recommended):")
+        lines.append(f"  - Eye Color   : {app.get('eye_color_name', '?')} (ID {app.get('eye_color', 5)})")
+        eb = app.get("eyebrows", {})
+        lines.append(
+            f"  - Eyebrows    : {eb.get('name', '?')} (ID {eb.get('style', 0)}, "
+            f"opacity {int(round(float(eb.get('opacity', 1.0)) * 100))}%, color {eb.get('color_name', '?')})"
+        )
+        fh = app.get("facial_hair", {})
+        lines.append(
+            f"  - Facial Hair : {fh.get('name', '?')} (ID {fh.get('style', 255)}, "
+            f"opacity {int(round(float(fh.get('opacity', 0.0)) * 100))}%, color {fh.get('color_name', '?')})"
+        )
+        ag = app.get("ageing", {})
+        lines.append(
+            f"  - Ageing      : {ag.get('name', '?')} (ID {ag.get('style', 255)}, "
+            f"opacity {int(round(float(ag.get('opacity', 0.0)) * 100))}%)"
+        )
+        hr = app.get("hair", {})
+        lines.append(
+            f"  - Hair        : {hr.get('name', '?')} (drawable {hr.get('drawable', 0)}, "
+            f"color {hr.get('color_name', '?')})"
+        )
+
     return "\n".join(lines)

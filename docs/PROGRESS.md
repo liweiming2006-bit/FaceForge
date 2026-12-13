@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-13 13:24（北京时间）
+最后更新：2026-12-13 14:22（北京时间）
 
 ## 一、项目目标
 
@@ -166,8 +166,21 @@ D:\Projects\FaceForge\
     5. **对照卡玩家可用性细节**：`adapters/gta/config.py` 需补齐 GTAO 官方中英文父母名及列表顺序；MediaPipe 478 关键点已含虹膜点（`468–477`），可低成本顺手补基础瞳色匹配。
     6. **推理依赖与打包体积**：当前 `.venv` 的 `onnxruntime-gpu 1.32.0` 缺 CUDA 13 DLL 刷报错回退 CPU；上线打包时应切换纯净 CPU `onnxruntime`（或对齐 CUDA 12 版本），且仅打包 `buffalo_l` 中实际用到的 `det_10g.onnx` + `w600k_r50.onnx` 以瘦身。
 
+- [x] **真人照 OOD 深度诊断 + v3 正向代理优化与外观层基线落地（2026-12-13）**：
+  - 固定 5 张评测集至 `datasets/eval/male/`（`01_selfie`、`02_leonardo`、`03_rdj`、`04_al_pacino`、`05_geralt`，已被 `.gitignore` 排除），运行 3,000 样本 + 46 纯父母 ArcFace 检索与正向代理诊断，定位 3 个核心瓶颈：
+    1. **旧版逆向 MLP 在真人照上 OOD 失效**：`apply.json`–`apply_3.json` 的正向代理 ArcFace 相似度仅 `-0.035 ~ +0.022`；小李子闪光灯白照（`L=0.82` / `b=0.06`，较 GTA 棚拍均值 `+3.9σ` / `-4.8σ`）触发线性外推爆炸，误配黑人父亲 `Joshua(2)` + `skin_mix=0.88`。
+    2. **纯 ArcFace 跨实拍→GTA 域忽略肤色/人种**：跨界余弦相似度仅 `0.12–0.16`，导致纯检索误将黑人父母 `Brianna(36)`、`Gabriel(14)` 匹配给小李子与帕西诺。
+    3. **光头素模辨识度上限有限**：GTA 5 `mp_m_freemode_01` 仅靠 `HeadBlend + FaceFeature` 难以“一眼认出”，需补齐外观层（瞳色、眉形、胡须、年龄皱纹、发型）。
+  - **新增/升级模块（严格保持 `core/` 与 `adapters/gta/` 两层解耦）**：
+    - `core/appearance.py`：游戏无关外观属性提取（双颊去极值中位数 + 巩膜白参考光照鲁棒肤色分级、MediaPipe 虹膜环状瞳色、眉形浓淡、胡须分区检测、眼周肤质年龄分、发色与刘海检测）。
+    - `adapters/gta/optimizer.py`：肤色门禁正向代理优化器（基于 46 张纯父母棚拍 Lab 分布筛选人种匹配父母 + Flip-TTA ArcFace 批量梯度优化 + 男性 `shape_mix ∈ [0.45, 0.95]` 与前视弱信号/歪鼻 `±0.12` 限幅正则）。
+    - `adapters/gta/appearance_mapping.py`：通用外观属性 → GTA Online 瞳色、眉形（overlay 2）、胡须（overlay 1）、年龄（overlay 3）与基础发型映射。
+    - `adapters/gta/predict.py` & `ui_mapping.py`：默认切换 `--mode optimize` + Flip-TTA + 外观推荐（保留 `--mode mlp` 供对照），GTAO 对照卡新增外观栏。
+    - `fivem-server-data/resources/[local]/faceforge_collector/client.lua`：`ff_apply` 支持应用/自动复位 `appearance` 外观层（`ff_collect` 采集棚保持纯净光头素模不变）。
+  - **v3 基线状态（5 张评测集 `v3_01`–`v3_05.json`）**：正向代理 ArcFace 相似度由 `-0.035 ~ 0.022` 提升至 **`0.175 ~ 0.269`**，彻底消除小李子变黑人、全员 `shape_mix=0.05` 女相塌缩与 `-0.90` 下巴畸变，已作为下一阶段专门攻克“真人照相似度瓶颈”的存档基线。
+
 ### 下一步（动态参考）
-1. 进 FiveM 运行 `ff_apply` 目视验收首张真人照渲染效果，根据实际偏差决定优先修皮肤采样、域对齐还是参数防抖
-2. 建立 10–15 张真人闭环评测集，验证域对齐与鲁棒性改动是否真正提升真人相似度
+1. 基于当前 `main` 基线开新分支，专门攻克**真人照相似度瓶颈**（探索更高保真跨域身份/几何对齐、优化目标升级与实机闭环量化评测）
+2. 扩充 10–15 张真人闭环评测集，以“原照 vs FiveM 回放渲染图”客观指标 + 目视验收驱动迭代
 3. 先跑 `ff_collect female 3` 验证女性外观无异常，再采 `ff_collect_parents female` + `ff_collect female 3000` 训出女性模型
 4. 进官方 GTA Online 核对 11 个拖动区轴向与中英文父母名并更新 `adapters/gta/ui_mapping.py` / `config.py`，随后封装可视化对照卡前端

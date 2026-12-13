@@ -1,0 +1,136 @@
+"""Decoupled mapping from universal core/ FaceAppearance -> GTA Online / FiveM IDs.
+
+All GTA-specific eye colors, hair colors, eyebrow/beard/ageing overlay IDs, and
+hairstyle drawables live strictly here so core/ remains 100% game-agnostic.
+"""
+
+from __future__ import annotations
+
+from core.appearance import FaceAppearance
+
+# Standard GTA V SetPedEyeColor IDs (natural human colors 0..8)
+_EYE_COLOR_MAP: dict[str, tuple[int, str]] = {
+    "green": (0, "Green"),
+    "blue": (2, "Light Blue"),
+    "blue_grey": (3, "Ocean Blue"),
+    "brown": (4, "Light Brown"),
+    "dark_brown": (5, "Dark Brown"),
+    "hazel": (6, "Hazel"),
+    "grey": (7, "Dark Gray"),
+}
+
+# Standard GTA V hair / overlay color palette IDs
+_HAIR_COLOR_MAP: dict[str, tuple[int, str]] = {
+    "black": (0, "Black"),
+    "dark_brown": (1, "Dark Brown"),
+    "brown": (2, "Brown"),
+    "light_brown": (4, "Light Brown"),
+    "blonde": (9, "Blonde"),
+    "red": (18, "Auburn / Red"),
+    "grey": (26, "Grey"),
+    "white": (29, "White / Silver"),
+}
+
+# Standard GTA V male facial hair overlay (overlayId = 1)
+_MALE_FACIAL_HAIR_MAP: dict[str, tuple[int, str, float]] = {
+    "none": (255, "Clean Shaven", 0.0),
+    "stubble": (0, "Light Stubble", 0.65),
+    "goatee": (1, "Balbo / Goatee", 0.90),
+    "mustache": (21, "Natural Mustache", 0.85),
+    "full_beard": (10, "Trimmed Full Beard", 0.95),
+}
+
+# Standard GTA V ageing overlay (overlayId = 3)
+_AGEING_STYLES: tuple[tuple[float, int, str], ...] = (
+    (0.28, 255, "None"),
+    (0.45, 0, "Crow's Feet"),
+    (0.65, 1, "First Signs"),
+    (0.82, 2, "Middle Aged"),
+    (1.01, 3, "Worry Lines"),
+)
+
+
+def map_appearance_to_gta(appearance: FaceAppearance, gender: str = "male") -> dict:
+    """Map game-agnostic FaceAppearance attributes to GTA Online / FiveM overlay & hair IDs."""
+    eye_id, eye_name = _EYE_COLOR_MAP.get(appearance.eye_color_category, (5, "Dark Brown"))
+    hair_color_id, hair_color_name = _HAIR_COLOR_MAP.get(appearance.hair_color_category, (1, "Dark Brown"))
+    brow_color_id, brow_color_name = _HAIR_COLOR_MAP.get(appearance.eyebrow_color_category, (hair_color_id, hair_color_name))
+    beard_color_id, beard_color_name = _HAIR_COLOR_MAP.get(appearance.facial_hair_color_category, (hair_color_id, hair_color_name))
+
+    # Eyebrows (overlayId = 2): pick natural thickness from eyebrow_contrast
+    if appearance.eyebrow_contrast >= 0.42:
+        brow_style, brow_name, brow_opacity = 12, "Bushy / Thick", 0.95
+    elif appearance.eyebrow_contrast >= 0.28:
+        brow_style, brow_name, brow_opacity = 0, "Balanced / Regular", 0.90
+    else:
+        brow_style, brow_name, brow_opacity = 1, "Light / Fashion", 0.75
+
+    # Facial hair (overlayId = 1, male only)
+    if gender == "male":
+        fh_style_id, fh_name, fh_opacity = _MALE_FACIAL_HAIR_MAP.get(
+            appearance.facial_hair_style, (255, "Clean Shaven", 0.0)
+        )
+        # Scale opacity slightly with detected strength
+        if fh_style_id != 255:
+            strength = max(appearance.mustache_score, appearance.chin_beard_score, appearance.jaw_beard_score)
+            fh_opacity = round(float(max(0.55, min(1.0, strength * 1.4))), 2)
+    else:
+        fh_style_id, fh_name, fh_opacity = 255, "None", 0.0
+
+    # Ageing (overlayId = 3)
+    age_id, age_name, age_opacity = 255, "None", 0.0
+    for thresh, aid, aname in _AGEING_STYLES:
+        if appearance.ageing_score < thresh:
+            age_id, age_name = aid, aname
+            break
+    if age_id != 255:
+        age_opacity = round(float(max(0.25, min(0.85, (appearance.ageing_score - 0.20) * 1.1))), 2)
+
+    # Hair style recommendation (safe base-game mp_m_freemode_01 / mp_f_freemode_01 drawables)
+    if gender == "male":
+        if appearance.hair_color_category in ("white", "grey") and appearance.facial_hair_style == "full_beard":
+            hair_drawable, hair_style_name = 11, "Slicked Back / Swept"
+        elif appearance.has_bangs:
+            hair_drawable, hair_style_name = 12, "Short Messy / Bangs"
+        else:
+            hair_drawable, hair_style_name = 4, "Side Part / Classic Short"
+    else:
+        hair_drawable, hair_style_name = (2, "Layered Bob") if appearance.has_bangs else (4, "Ponytail / Classic")
+
+    return {
+        "eye_color": eye_id,
+        "eye_color_name": eye_name,
+        "eyebrows": {
+            "style": brow_style,
+            "name": brow_name,
+            "opacity": brow_opacity,
+            "color": brow_color_id,
+            "color_name": brow_color_name,
+        },
+        "facial_hair": {
+            "style": fh_style_id,
+            "name": fh_name,
+            "opacity": fh_opacity,
+            "color": beard_color_id,
+            "color_name": beard_color_name,
+        },
+        "ageing": {
+            "style": age_id,
+            "name": age_name,
+            "opacity": age_opacity,
+        },
+        "hair": {
+            "drawable": hair_drawable,
+            "name": hair_style_name,
+            "color": hair_color_id,
+            "highlight": hair_color_id,
+            "color_name": hair_color_name,
+        },
+        "detected_attributes": {
+            "skin_tone_tier": appearance.skin_tone_tier,
+            "relative_skin_lightness": appearance.relative_skin_lightness,
+            "facial_hair_style": appearance.facial_hair_style,
+            "ageing_score": appearance.ageing_score,
+            "has_bangs": appearance.has_bangs,
+        },
+    }

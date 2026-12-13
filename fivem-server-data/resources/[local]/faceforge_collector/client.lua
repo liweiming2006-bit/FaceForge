@@ -644,6 +644,61 @@ RegisterCommand('ff_collect_parents', function(_, args)
     end)
 end, false)
 
+local function applyAppearanceParams(ped, gender, app)
+    -- Reset overlays/hair to clean studio defaults first so switching presets never leaks old beard/hair
+    SetPedComponentVariation(ped, 2, HAIR_DRAWABLE[gender] or 0, 0, 0)
+    SetPedHairColor(ped, 0, 0)
+    SetPedEyeColor(ped, 5)
+    for overlayId = 0, 12 do
+        if overlayId == 2 then
+            SetPedHeadOverlay(ped, 2, 0, 1.0)
+            SetPedHeadOverlayColor(ped, 2, 1, 1, 1)
+        else
+            SetPedHeadOverlay(ped, overlayId, 255, 0.0)
+        end
+    end
+
+    if not app then
+        return
+    end
+
+    if app.eye_color ~= nil then
+        SetPedEyeColor(ped, tonumber(app.eye_color) or 5)
+    end
+
+    if app.eyebrows then
+        local style = tonumber(app.eyebrows.style) or 0
+        local opacity = (tonumber(app.eyebrows.opacity) or 1.0) + 0.0
+        local color = tonumber(app.eyebrows.color) or 1
+        SetPedHeadOverlay(ped, 2, style, opacity)
+        SetPedHeadOverlayColor(ped, 2, 1, color, color)
+    end
+
+    if app.facial_hair then
+        local style = tonumber(app.facial_hair.style) or 255
+        local opacity = (tonumber(app.facial_hair.opacity) or 0.0) + 0.0
+        local color = tonumber(app.facial_hair.color) or 1
+        SetPedHeadOverlay(ped, 1, style, opacity)
+        if style ~= 255 then
+            SetPedHeadOverlayColor(ped, 1, 1, color, color)
+        end
+    end
+
+    if app.ageing then
+        local style = tonumber(app.ageing.style) or 255
+        local opacity = (tonumber(app.ageing.opacity) or 0.0) + 0.0
+        SetPedHeadOverlay(ped, 3, style, opacity)
+    end
+
+    if app.hair then
+        local drawable = tonumber(app.hair.drawable) or (HAIR_DRAWABLE[gender] or 0)
+        local color = tonumber(app.hair.color) or 0
+        local highlight = tonumber(app.hair.highlight) or color
+        SetPedComponentVariation(ped, 2, drawable, 0, 0)
+        SetPedHairColor(ped, color, highlight)
+    end
+end
+
 RegisterNetEvent('faceforge:applyParams', function(res)
     if not res or not res.ok or not res.params then
         log(('ff_apply FAILED: %s'):format(res and res.error or 'invalid payload'))
@@ -661,9 +716,11 @@ RegisterNetEvent('faceforge:applyParams', function(res)
             log('ff_apply WARN: head blend timed out')
             return
         end
+        applyAppearanceParams(ped, gender, params.appearance)
         aimCameraAtHead(ped)
-        log(('Applied %s: gender=%s mother=%d father=%d shape=%.2f skin=%.2f'):format(
-            res.file or 'apply.json', gender, params.mother, params.father, params.shape_mix, params.skin_mix
+        log(('Applied %s: gender=%s mother=%d father=%d shape=%.2f skin=%.2f appearance=%s'):format(
+            res.file or 'apply.json', gender, params.mother, params.father, params.shape_mix, params.skin_mix,
+            params.appearance and 'yes' or 'no'
         ))
     end)
 end)
