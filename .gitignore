@@ -1,0 +1,22 @@
+# Datasets & trained models
+datasets/
+models/
+
+# FiveM server sensitive config & runtime artifacts
+fivem-server-data/server.cfg
+fivem-server-data/server.cfg.bkp
+fivem-server-data/cache/
+fivem-server-data/crashes/
+fivem-server-data/logs/
+fivem-server-data/local-database/
+fivem-server-data/.id
+fivem-server-data/resources/\[local\]/faceforge_collector/output/
+
+# Python & tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+
+

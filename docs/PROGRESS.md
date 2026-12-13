@@ -1,0 +1,173 @@
+# FaceForge 开发记录
+
+最后更新：2026-12-13 13:24（北京时间）
+
+## 一、项目目标
+
+玩家输入一张照片或一个角色名，工具输出游戏内捏脸参数，让角色长得像照片。
+先做 GTA（FiveM / GTA Online），RDR2 Online 层延后。
+
+## 二、整体架构（两层）
+
+```
+照片 / 角色名
+   ↓
+通用面部特征（共用核心 core）
+   ↓
+各游戏参数适配层（adapters/gta、adapters/rdr ...）
+   ↓
+输出：FiveM 原始参数 + 官方 GTA Online 对照卡
+```
+
+- 核心层：冻结的预训练人脸特征（InsightFace/ArcFace embedding 或 MediaPipe landmarks）。
+- 适配层：每个游戏一个小回归模型 + 参数到界面位置的映射。
+- 决策（2026-12-06）：先做 GTA 层。GTA 5 用来验证和积累用户；GTA 6 PC 版出来后再补一个映射层。
+
+## 三、GTA 层三步流程
+
+### 第一步：本地 FiveM 采集数据
+- 用 FiveM for GTAV Enhanced（只有 Enhanced 版游戏）。
+- 本地 FXServer：`cfx-server.exe`，txAdmin 管理，`sv_lan true`，只在本机运行。
+- Lua 脚本生成 `mp_m_freemode_01` / `mp_f_freemode_01`：
+  - 先 `SetPedHeadBlendData`（按社区惯例 `mother` 为 `shapeFirstID` / `skinFirstID`、`father` 为 `shapeSecondID` / `skinSecondID`，`thirdMix = 0`），等待 `HasPedHeadBlendFinished` 后设 `SetPedFaceFeature`（index 0–19，-1 到 1，70% 截断高斯 + 30% 均匀混合采样）。
+  - 父母只用官方 Online 可选的：父亲 0–20、42–44；母亲 21–41、45。
+  - 固定发型与纯黑哑光上衣，除中性自然眉毛（`SetPedHeadOverlay(ped, 2, 0, 1.0)`）外清空外观图层，去掉帽子眼镜，隐藏 HUD。
+  - 在官方 GTA Online 捏脸室（`402.87, -996.41, -99.00`）内拍摄，锁定官方站姿动画并直视镜头，相机对准头部骨骼 `31086`（`GetPedBoneIndex`），距离 `0.80m`，FOV `25.0`。
+- 截图：使用预编译版 `itschip/screencapture`（v0.17.3，`protocol 'nui'`），服务端 `serverCapture`（`webp` 768×768、`base64` 回调）+ 流水线错位对齐消除 Enhanced 滞后 1 帧问题；每个样本存 `{id}.webp` + `{id}.json`（先写资源内 `output/`，后续同步至 `datasets/gta/raw/`）。
+- 数据量经验值：每个性别 5,000–10,000 张（先各采 500–1,000 张验证闭环）。
+
+### 第二步：训练
+- 预训练人脸特征 + 小 MLP，在 RTX 4060 上训练（先用 734 维通用特征：ArcFace 512 维 + MediaPipe 几何描述子 222 维）。
+- 20 个五官参数和两个混合比例当连续值回归；父母当分类（母亲 22 类、父亲 24 类）。
+- **父母分类 Loss 加权**：按 `shape_mix` / `skin_mix` 占比动态加权父母交叉熵损失（因 `0.0 = 母亲`、`1.0 = 父亲`，当某一方混合占比接近 0 时大幅降权，避免无效噪声梯度）。
+- **两阶段演进**：
+  1. 500–1,000 张首版闭环先跑标准监督回归 + 加权分类 Baseline；若评估发现 `skin_mix` 回归误差偏大，再在 `core/` 低成本补充面部采样区归一化 Lab/RGB 肤色均值特征。
+  2. 5,000–10,000 张全量数据到位后，引入正向代理模型 $F(\text{游戏参数}) \to \text{734 维特征}$ 构建 Cycle Loss，缓解多解导致的“平均脸”问题。
+- **真人照域对齐**：游戏验证集达标后，推理真人照片若存在系统性偏移，先用少量无标签真人正脸照与游戏正脸图做零标注特征均值偏移对齐（$\mu_{\text{real}} \to \mu_{\text{game}}$），再按需用少量手工对齐真人样本校准。
+
+### 第三步：映射到官方 GTA Online 捏脸界面
+- Heritage：母亲、父亲；Resemblance 对应 `shapeMix`，Skin Tone 对应 `skinMix`。
+- Features 11 项，对应 index 0–18：
+  | 官方项 | index |
+  |---|---|
+  | Brow | 6、7 |
+  | Eyes | 11 |
+  | Nose | 1、0 |
+  | Nose Profile | 3、2 |
+  | Nose Tip | 4、5 |
+  | Cheekbones | 8、9 |
+  | Cheeks | 10 |
+  | Lips | 12 |
+  | Jaw | 14、13 |
+  | Chin Profile | 15、16 |
+  | Chin Shape | 17、18 |
+- index 19（颈粗）官方界面里没有。
+- 输出对照卡：父母名 + 两个滑条位置 + 11 个拖动区的圆点位置；FiveM 玩家另附原始参数。
+
+### 待验证（需要进游戏做对照实验）
+- 每个拖动区的轴方向和横竖轴分配（Cheeks、Lips 用词可能相反）。
+- Resemblance 滑条左边是母亲还是父亲。
+- 42 / 44 号父亲是 Claude 还是 John。
+- 方法：FiveM 里设几组极端值截图，再在官方创造器里按卡片点到同一位置截图对比；轴反了只改映射，不重训。
+
+## 四、法律与账号
+- Cfx.re（FiveM/RedM）2023-08-11 被 Rockstar 收购，属于官方创作者平台；需正版 GTA V。
+- FiveM 不改游戏目录；GTA 文件夹里不放模组，官方 Online 里只手动输入。
+- Rockstar ToS §2.3 禁止用游戏内容训练生成式 AI；目前决定先用截图训练，法律问题以后再处理。
+
+## 五、本地环境
+
+- 电脑：Nova（ROG Zephyrus G16，RTX 4060 Laptop，Windows 11）
+- VC++ 14.x 运行库：已装（v14.51.36247，x64 + x86）
+- 项目目录：
+```
+D:\Projects\FaceForge\
+├─ core\
+├─ adapters\gta\   adapters\rdr\
+├─ fivem-server-data\   (txAdmin 数据目录，server.cfg 在这里)
+├─ datasets\gta\raw\
+├─ models\
+├─ docs\
+└─ .gitignore      (排除 datasets/、models/、fivem-server-data/cache/)
+```
+- 服务端程序：`D:\Tools\FXServer-Enhanced\cfx-server_win_x64\cfx-server.exe`
+- txAdmin 配置目录：`D:\Tools\FXServer-Enhanced\txData\`（已关联 `D:\Projects\FaceForge\fivem-server-data`）
+
+### 启动服务器
+- **一键启动（推荐）**：双击项目根目录的 `start_server.bat`（固定工作目录与 `txDataPath`，自动启动 `cfx-server.exe` 并打开 `http://localhost:40120`；若已在运行则直接打开控制台）。
+1. 手动启动：运行 `D:\Tools\FXServer-Enhanced\cfx-server_win_x64\cfx-server.exe`
+2. 浏览器打开 http://localhost:40120 ，用 Cfx 账号登录
+3. 点 Start，等资源加载完成（确认 Live Console 输出 `[FaceForge] Collector server ready.`）
+4. 打开 FiveM for GTAV Enhanced，F8 输入 `connect 127.0.0.1:30120`
+- 备选（跳过 txAdmin 直接启服）：在 `D:\Projects\FaceForge\fivem-server-data` 下运行 `D:\Tools\FXServer-Enhanced\cfx-server_win_x64\cfx-server.exe +exec server.cfg`
+- 停止：txAdmin 里点 Stop，或关掉 `cfx-server.exe` 窗口
+
+## 六、进度
+
+### 2026-12-06
+- [x] 确定两层架构，先做 GTA 层
+- [x] 建好项目目录
+- [x] 确认 VC++ 运行库已装
+- [x] 下载 Enhanced 服务端，txAdmin 用 CFX Default 配方部署
+- [x] 在 portal.cfx.re 申请许可密钥并填入
+- [x] `server.cfg` 加了 `sv_lan true`
+- [x] 服务器成功启动（7 个资源正常加载），然后已停止
+- [x] GTA V Enhanced 下载完成
+
+### 2026-12-07
+- [x] 新增项目常驻规则 `AGENTS.md` 与 FiveM 采集技能 `.agents/skills/fivem-collector/SKILL.md`
+- [x] 安装预编译版 `itschip/screencapture`（v0.17.3）到 `fivem-server-data/resources/screencapture/`，替代原版 `screenshot-basic`（免 `yarn`/`webpack` 编译）
+- [x] 编写自定义采集资源 `fivem-server-data/resources/[local]/faceforge_collector/`（`fxmanifest.lua`、`client.lua`、`server.js`），提供 `ff_shot` / `ff_setup` / `ff_random` / `ff_collect` / `ff_stop` 命令
+- [x] 在 `fivem-server-data/server.cfg` 中注册 `ensure screencapture` 与 `ensure faceforge_collector`
+
+### 2026-12-09
+- [x] 修正 `cfx-server.exe` 实际路径为 `D:\Tools\FXServer-Enhanced\cfx-server_win_x64\cfx-server.exe`，重新完成 `D:\Tools\FXServer-Enhanced\txData\` 的 txAdmin Setup（选 Existing Server Data 指向 `D:\Projects\FaceForge\fivem-server-data`）
+- [x] 解决 Enhanced FXServer（内置 Node 26）文件系统权限沙盒报错（禁止 `server.js` 跨目录写 `datasets/gta/raw`）：将 `faceforge_collector/server.js` 输出路径改为资源内部的 `output/` 目录，并同步加入 `.gitignore`
+- [x] `restart faceforge_collector` 验证通过，`screencapture` 与 `faceforge_collector` 均正常启动
+- [x] 打通 GTAV Enhanced 截屏管线：`screencapture` 改 `protocol 'nui'` + `images_bps '1500000'`，采集改 `encoding: 'webp'`（768×768，~140 KB/张，~2.0 秒/张）与 `'base64'` 回调
+- [x] 发现并修复 GTAV Enhanced 下 `cfx-game-view` 固定滞后 1 次调用的缓冲特性（改为流水线错位对齐），通过 `ff_verify_sync`（A→B→A 极端脸）100% 验证图文严格同步
+- [x] 锁定官方捏脸站姿动画、视线直视镜头、`0.80m` 正脸构图，并迁入 **GTA Online 官方捏脸室**（`402.87, -996.41, -99.00`）+ 纯黑哑光上衣 + 70/30 截断高斯/均匀混合采样，彻底消除户外过曝与低头问题
+- [x] 统一遵循 GTA V / FiveM 社区文档通用惯例：`SetPedHeadBlendData` 固定 `(mother, father)`（`0.0` = 母亲，`1.0` = 父亲）；中性自然眉毛固定 `overlayId = 2, index = 0`（Regular）并在 `HasPedHeadBlendFinished` 后重设，相关规范已同步写入 `AGENTS.md` 与 `fivem-collector` Skill
+
+### 2026-12-11
+- [x] 完成本机训练环境核查与安装：RTX 4060 Laptop（8188 MiB，驱动 `621.47`），用 `uv` 托管原生 Windows CPython 3.11.18 创建 `.venv` 并完成 `uv sync`（`torch==2.6.0+cu124` 验证 `CUDA: True`、`insightface==2.1`、`mediapipe==1.3.0`、`onnxruntime-gpu==1.32.0`）
+- [x] 搭建样本同步与质检脚本 `scripts/sync_and_qa.py`，完成第一批 **500 张正式男性样本** 采集（耗时 7 分 25 秒，~0.89 秒/张）、同步至 `datasets/gta/raw/male/` 与全量像素 QA（500/500 全部通过，`768x480`，父母覆盖 24/24 与 22/22，0 异常/0 重复帧）
+- [x] 搭建游戏无关核心层 `core/` 特征提取骨架（`schema.py`、`insightface_extractor.py`、`mediapipe_extractor.py`、`extractor.py`），下载预训练模型至 `models/pretrained/`，完成 500 张男性样本全量特征提取与缓存（**500/500，0 失败**，输出 `models/cache/gta_male_features.npz`，ArcFace 512 维 + MediaPipe 222 维 = 734 维）
+- [x] 搭建 `adapters/gta/` 初版端到端闭环（`config.py`、`ui_mapping.py`、`dataset.py`、`model.py`、`train.py`、`predict.py`），内置父母混合比例加权 Loss、预留正向代理 Cycle Loss 与零标注域对齐钩子，并在 RTX 4060 上跑通第一版男性模型（`train=425 / val=75`，35 秒完成 160 epoch，已验证端到端输出 GTAO 对照卡 + FiveM JSON）：
+  - **父母分类（主导占比 ≥ 0.6）**：父亲 Top-1 **100.0%** / Top-3 **100.0%**（全体 73.3% / 81.3%）；母亲 Top-1 **79.2%** / Top-3 **87.5%**（全体 57.3% / 72.0%）——强力验证图文同步与父母加权 Loss 有效
+  - **`shape_mix`**：MAE `0.1137`，$R^2 = 0.7488$；**`skin_mix`**：MAE `0.2118`，$R^2 = 0.2475$（印证 734 维特征对绝对肤色偏弱，下一步可在 `core/` 补充面部采样区归一化 Lab 肤色统计）
+  - **20 维五官**：正面可见主特征在仅 425 训练样本下已显著收敛（`nose_peak_height` $R^2=0.75$、`eyebrow_height` $0.73$、`nose_peak_lowering` $0.71$、`chin_bone_lowering` $0.59$、`lip_thickness` $0.50$、`jaw_bone_width` $0.44$、`nose_width` $0.41$）；景深类参数（`eyebrow_depth`、`chin_bone_length`、`nose_peak_length`、`chin_hole`、`neck_thickness`）受 425 小样本过拟合与纯正脸 Z 轴弱信号影响，需扩充数据量
+- [x] **Lab 肤色特征 A/B 对照实验（大获成功）**：在 `core/skin_color.py` 新增 24 维游戏无关面部皮肤采样区 CIE Lab 统计（额头/左右颊/鼻梁/下巴 5 区均值 + 全局均值/方差 + 色度/色相，总特征升至 **758 维**），相同 `425/75` 切分重训结果对比：
+  - `val_loss`：`1.3851` → **`1.1993`**（**-13.4%**）
+  - `skin_mix`：$R^2$ **`0.2475` → `0.6086`**（**+0.361，近 2.5 倍**），MAE `0.2118` → **`0.1449`**（**-31.6%**）
+  - 父母分类同步全面提升：母亲（主导 ≥0.6）Top-1 `79.2%` → **`83.3%`**、Top-3 `87.5%` → **`95.8%`**（全体 Top-3 `72.0%` → `80.0%`）；父亲全体 Top-3 `81.3%` → **`88.0%`**（主导 ≥0.6 保持 **100.0%**）
+- [x] **男性扩采至 3,000 张 + 46 张纯父母基准图 + v2 模型训练大跃迁**：
+  - 新增 `ff_collect_parents` 采集 46 张纯父母基准图（`datasets/gta/raw/parents_male/`，已目视初步确认 `father_42` = Claude、`father_44` = John），男性样本扩采至 **3,000 张**并通过全量像素 QA（3,000/3,000 合法，0 异常/0 重复帧）
+  - 为 `core/extractor.py` 新增 `--incremental` 增量缓存，完成 3,000 张男性 + 46 张纯父母的 758 维特征提取（0 失败）
+  - 在 RTX 4060 上训练 **v2（`train=2,550 / val=450`）** 纯监督基线（`models/gta_v2_male_sup`）与正向代理 Cycle Loss 模型（`models/gta_v2_male_cycle`，正向代理 `val_cos=0.8769`）：
+    - `val_loss`：`1.1993` → **`0.4863`**（**-59.5%**）
+    - `shape_mix`：$R^2$ **`0.9342`**（MAE `0.058`）；`skin_mix`：$R^2$ **`0.9433`**（MAE `0.056`）
+    - 父母分类（主导 ≥0.6）：母亲 **Top-1 = 100.0%**、父亲 **Top-1 = 100.0%**（全体 450 张：母亲 Top-1 `90.4%` / Top-3 `94.4%`，父亲 Top-1 `96.9%` / Top-3 `98.2%`）
+    - 20 维五官：14 项转正，12 项正面主特征 $R^2$ 达 **`0.57–0.93`**（`nose_peak_height` `0.933`、`nose_peak_lowering` `0.918`、`eyebrow_height` `0.897`、`nose_width` `0.859`、`lip_thickness` `0.835`、`cheekbone_height` `0.818`、`chin_bone_lowering` `0.813`、`jaw_bone_width` `0.783`、`nose_bone_twist` `0.744`、`chin_bone_width` `0.671`、`cheekbone_width` `0.655`、`eye_opening` `0.568`）；剩余 6 项负 $R^2$ 几乎全为纯 Z 轴侧脸景深参数（`nose_peak_length`、`nose_bone_height`、`eyebrow_depth`、`chin_bone_length`）及无关键点的 `chin_hole` / `neck_thickness`
+
+### 2026-12-12 ~ 2026-12-13
+- [x] 打通真人照实时游戏预览闭环：在 `faceforge_collector`（`server.js` / `client.lua`）新增 `ff_apply [filename]` 命令、在 `adapters/gta/predict.py` 新增 `--send-to-fivem` 参数；完成 **5 张跨源实战诊断**（未改动 `gta_v2_male_cycle`，含首张真人自拍游戏内目视验收 + 年轻小李子 `apply_1` + 小罗伯特·唐尼 `apply_2` + 阿尔·帕西诺 `apply_3` + 巫师 3 杰洛特 `apply_4`），锁定 4 条共性规律：
+  1. **跨游戏 3D 角色表现优秀**：杰洛特直接命中 `Father=John(44)`、`shape_mix=0.68`，各项五官均落在正常区间；
+  2. **真人照 `shape_mix` 集体塌向母亲（`0.05–0.17`）**：东亚自拍锁定 `Ava(28)`（在游戏里顺带带出女式淡绿眼影），欧美男普遍锁定 `Charlotte(40)`；
+  3. **真人照几何通道存在固定均值差**：4 张真人照的 `chin_low(15)` 集体打满 `-0.84 ~ -0.90`、`brow_h(6)` 偏 `+0.58 ~ +0.80`、`eye_open(11)` 偏 `-0.49 ~ -0.68`（证实不仅是 ArcFace，MediaPipe 222 维几何比例在真人头骨与 GTA 默认头模间也存在系统偏移）；
+  4. **`nose_twist(5)` 歪鼻普遍抖动**：轻微偏头/侧光/眼镜折射即触发 `±0.55 ~ ±0.75`（自拍 `+0.73`、唐尼 `-0.55`、杰洛特 `-0.75`），需通过 Horizontal Flip TTA + 阻尼修复。
+- [x] 梳理 MVP 上线路线与 6 项代码/方案审查风险（**注：以下仅为当前阶段参考，后续实际推进时需结合真机测试与新暴露问题动态调整，切勿机械照搬**）：
+  - **MVP 4 块核心待办**：① 真人照实战验收与跨域稳健性打磨；② 官方 GTA Online 11 项拖动区轴向/极性与父母名实机校对；③ 女性分支模型补齐；④ 玩家可用前端与可视化 2D 网格对照卡封装（V1.5 再考虑发型/胡须/眉形等外观匹配）。
+  - **本次审查暴露的 6 个具体风险点**：
+    1. **域对齐范围偏窄**：`predict.py` 的 `--domain-shift` 目前只偏移 512 维 ArcFace，未覆盖 24 维 Lab 肤色；真人照不同白平衡/曝光可能通过 Lab 反向带偏 `skin_mix` 与父母分类。
+    2. **皮肤采样受刘海/镜框污染 + 表情未门禁**：`core/skin_color.py` 对额头/鼻梁取算术均值，刘海和眼镜框会污染采样（实测首张戴眼镜刘海照已暴露）；后续可改为双颊为主 + 剔除异常像素的中位数，并利用 MediaPipe 已提取但未启用的 52 维 `blendshapes` 与姿态角做大笑/张嘴/侧头输入提示，同时对纯正脸弱信号的 4 项 Z 轴景深参数与对称偏转项做保守衰减。
+    3. **缺真人闭环客观评测集**：需固定 10–15 张多样化真人照，以“原照 vs FiveM 回放渲染图”的 ArcFace 余弦相似度 + 肉眼抽查作为调优兜底指标。
+    4. **女性服装 ID 不能照搬男性**：`client.lua` 写死了男性上衣编号（`8/15`、`11/0/2`），扩采女性 3,000 张前必须先跑 `ff_collect female 3` 目视确认无穿模与反光问题。
+    5. **对照卡玩家可用性细节**：`adapters/gta/config.py` 需补齐 GTAO 官方中英文父母名及列表顺序；MediaPipe 478 关键点已含虹膜点（`468–477`），可低成本顺手补基础瞳色匹配。
+    6. **推理依赖与打包体积**：当前 `.venv` 的 `onnxruntime-gpu 1.32.0` 缺 CUDA 13 DLL 刷报错回退 CPU；上线打包时应切换纯净 CPU `onnxruntime`（或对齐 CUDA 12 版本），且仅打包 `buffalo_l` 中实际用到的 `det_10g.onnx` + `w600k_r50.onnx` 以瘦身。
+
+### 下一步（动态参考）
+1. 进 FiveM 运行 `ff_apply` 目视验收首张真人照渲染效果，根据实际偏差决定优先修皮肤采样、域对齐还是参数防抖
+2. 建立 10–15 张真人闭环评测集，验证域对齐与鲁棒性改动是否真正提升真人相似度
+3. 先跑 `ff_collect female 3` 验证女性外观无异常，再采 `ff_collect_parents female` + `ff_collect female 3000` 训出女性模型
+4. 进官方 GTA Online 核对 11 个拖动区轴向与中英文父母名并更新 `adapters/gta/ui_mapping.py` / `config.py`，随后封装可视化对照卡前端
