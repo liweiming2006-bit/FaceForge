@@ -58,10 +58,11 @@ def map_appearance_to_gta(appearance: FaceAppearance, gender: str = "male") -> d
     beard_color_id, beard_color_name = _HAIR_COLOR_MAP.get(appearance.facial_hair_color_category, (hair_color_id, hair_color_name))
 
     # Eyebrows (overlayId = 2): pick natural thickness from eyebrow_contrast
+    # Note: style 12 in GTA V has a shaved notch scar; stick to clean natural styles (0/10/1)
     if appearance.eyebrow_contrast >= 0.42:
-        brow_style, brow_name, brow_opacity = 12, "Bushy / Thick", 0.95
+        brow_style, brow_name, brow_opacity = 0, "Balanced / Thick", 1.0
     elif appearance.eyebrow_contrast >= 0.28:
-        brow_style, brow_name, brow_opacity = 0, "Balanced / Regular", 0.90
+        brow_style, brow_name, brow_opacity = 10, "Natural / Regular", 0.90
     else:
         brow_style, brow_name, brow_opacity = 1, "Light / Fashion", 0.75
 

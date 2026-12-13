@@ -240,7 +240,8 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
     )
     cheek_lab = _trimmed_median_lab(cheek_px, trim=0.15)
 
-    # White reference from eye sclera (85th percentile L* around eye contours)
+    # White reference: combine bright eye-contour pixels (95th pct) with face-region highlight
+    # (98th pct) and a floor of 0.78 so dark eyelids never collapse white_ref and saturate rel_skin_l to 1.0
     eye_px = np.concatenate(
         [
             _sample_points_patches(work_lab, pts, _LEFT_EYE_CONTOUR, max(2, r_small // 2)),
@@ -248,19 +249,19 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
         ],
         axis=0,
     )
-    sclera_l = float(np.percentile(eye_px[:, 0], 88)) if len(eye_px) > 5 else 0.78
-    white_ref = max(0.55, min(0.96, sclera_l))
-    rel_skin_l = float(np.clip(cheek_lab[0] / white_ref, 0.25, 1.0))
+    sclera_l = float(np.percentile(eye_px[:, 0], 95)) if len(eye_px) > 5 else 0.82
+    face_hi_l = float(np.percentile(work_lab[:, :, 0], 98))
+    white_ref = max(0.78, min(0.98, max(sclera_l, 0.92 * face_hi_l)))
+    rel_skin_l = float(np.clip(cheek_lab[0] / white_ref, 0.25, 0.98))
 
     # Map relative lightness + absolute guard into universal skin tier
-    # Very dark skin has BOTH low relative lightness (< 0.62) and low absolute L (< 0.48)
-    if rel_skin_l < 0.63 and cheek_lab[0] < 0.48:
+    if rel_skin_l < 0.60 and cheek_lab[0] < 0.48:
         skin_tier = "dark"
-    elif rel_skin_l < 0.74:
+    elif rel_skin_l < 0.72:
         skin_tier = "tan"
     elif rel_skin_l < 0.84:
         skin_tier = "medium"
-    elif rel_skin_l < 0.93:
+    elif rel_skin_l < 0.92:
         skin_tier = "fair"
     else:
         skin_tier = "very_fair"

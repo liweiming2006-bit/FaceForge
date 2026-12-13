@@ -21,6 +21,7 @@ from adapters.gta.model import GTAFaceRegressor
 from adapters.gta.optimizer import optimize_gta_face
 from adapters.gta.ui_mapping import format_gtao_card
 from core.appearance import extract_face_appearance
+from core.clip_extractor import FaceCLIPExtractor
 from core.extractor import FaceFeatureExtractor, load_image_rgb
 
 
@@ -61,13 +62,26 @@ def predict_photo(
     appearance = extract_face_appearance(rgb, feats.landmarks_3d)
 
     surrogate_path = ckpt_path.parent / "surrogate.pt"
-    if mode == "optimize" and surrogate_path.exists():
+    v4_clip_path = Path(__file__).resolve().parent.parent.parent / "models" / f"gta_v4_{gender}_clip_surrogate.pt"
+    if mode == "optimize" and (v4_clip_path.exists() or surrogate_path.exists()):
+        target_clip = None
+        if v4_clip_path.exists():
+            clip_ext = FaceCLIPExtractor(use_gpu=use_gpu)
+            target_clip = clip_ext.extract_from_rgb(rgb, feats.landmarks_3d, use_flip_tta=use_flip_tta)
+
+        ratios = feats.geom_descriptor[-18:].astype(np.float32)
+        if feats_flip is not None and feats_flip.geom_descriptor is not None:
+            ratios = 0.5 * (ratios + feats_flip.geom_descriptor[-18:].astype(np.float32))
+
         result = optimize_gta_face(
             target_arcface=arcface,
             appearance=appearance,
             checkpoint_path=ckpt_path,
             surrogate_path=surrogate_path,
             use_gpu=use_gpu,
+            target_clip=target_clip,
+            target_ratios=ratios,
+            clip_surrogate_path=v4_clip_path,
         )
         result["det_score"] = round(float(feats.det_score), 4)
     else:

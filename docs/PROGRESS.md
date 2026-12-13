@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-13 14:22（北京时间）
+最后更新：2026-12-13 15:49（北京时间）
 
 ## 一、项目目标
 
@@ -178,9 +178,23 @@ D:\Projects\FaceForge\
     - `adapters/gta/predict.py` & `ui_mapping.py`：默认切换 `--mode optimize` + Flip-TTA + 外观推荐（保留 `--mode mlp` 供对照），GTAO 对照卡新增外观栏。
     - `fivem-server-data/resources/[local]/faceforge_collector/client.lua`：`ff_apply` 支持应用/自动复位 `appearance` 外观层（`ff_collect` 采集棚保持纯净光头素模不变）。
   - **v3 基线状态（5 张评测集 `v3_01`–`v3_05.json`）**：正向代理 ArcFace 相似度由 `-0.035 ~ 0.022` 提升至 **`0.175 ~ 0.269`**，彻底消除小李子变黑人、全员 `shape_mix=0.05` 女相塌缩与 `-0.90` 下巴畸变，已作为下一阶段专门攻克“真人照相似度瓶颈”的存档基线。
+- [x] **支线 `exp/f2p-likeness`：真引擎黑盒探顶诊断 + 路线 A（Centered OpenCLIP + 几何比例 + 528 全量父母）v4 落地（2026-12-13）**：
+  - **打通 FiveM ↔ Python 批量真引擎渲染桥接**：在 `faceforge_collector`（`server.js` / `client.lua`）新增 `/ff_bridge [male|female]` 命令，复用 Enhanced 1 帧流水线错位对齐实现 ~0.9 秒/张的批量真引擎实拍闭环；新增黑盒探顶脚本 `scripts/probe_gta_ceiling.py`（Stage 0 v3 实拍 → Stage 1 528 对父母初筛+Top-20 真引擎海选 → Stage 2 15 维正面有效参数进化优化 + 防眨眼门禁）。
+  - **3 组真引擎探顶 + 路线 B 对照实验锁定根本死穴**：
+    - `05_geralt`（3D 游戏画风）：`v3` 代理 `0.269` vs 真渲染 **`0.264`**（误差仅 `0.005`），真引擎探顶 **`0.346`**（肉眼高度神似）；
+    - `02_leonardo`（欧美真人）：`v3` 代理 `0.175` 虚高至真渲染 `0.089`（2.0×），真引擎海选命中 `M=21, F=0`，探顶达 **`0.209`**；
+    - `06_edison`（东亚真人，新增至 `datasets/eval/male/`）：`v3` 代理 `0.205` 虚高至真渲染 `0.022`（9.3×）；查 46 纯父母直接 ArcFace 排行最高仅 `0.105`（全为欧美大叔/黑人）；而用路线 B 风格化对照图喂现有优化器一秒命中东亚父 `F=7`（真渲染 vs 风格图 `0.429`，但 vs 原照 ArcFace 竟为 `-0.004`）——**铁证证明纯 ArcFace 跨实拍→GTA 画风（尤其东亚脸）几乎失明**。
+  - **落地路线 A（纯本地、无生成模型、游戏无关通用层）v4 升级**：
+    - `core/clip_extractor.py` & `scripts/extract_clip_cache.py`：引入 `open-clip-torch`（`ViT-B-16`），基于 MediaPipe 关键点对齐紧裁切内脸，完成 46 纯父母与 3,000 男性样本 CLIP 缓存（`models/cache/gta_*_clip.npz`，0 失败）；**Centered CLIP**（减去 GTA 棚拍共享均值向量）零样本直接三发三中：`06_edison` 断层第一命中 `father_07`、`02_leonardo` 第一命中 `father_00`、`05_geralt` 前三命中 `father_42/43/44`。
+    - `adapters/gta/train_clip_surrogate.py`：26.6 秒在 RTX 4060 上训出 `models/gta_v4_male_clip_surrogate.pt`（`val_clip_centered_cos=0.7811`、`val_ratio_smooth_l1=0.2274`、`val_arcface_cos=0.8916`）。
+    - `adapters/gta/optimizer.py` & `predict.py`：默认启用 v4 跨画风优化器，对全部 528 对中肤色可达组合（约 300–450 对）单 batch 并行优化 `Centered CLIP + 18 维正面几何比例 + 轻权重 ArcFace + 肤色明度`（保留 v3 回退）。
+    - **外观与肤色 Bug 修复**：修复 `adapters/gta/appearance_mapping.py` 浓眉误用断眉刀疤 `style=12`（改为 `0/10/1`）；修正 `core/appearance.py` 白参考过暗导致 `rel_L` 饱和 `1.000` 的问题。
+  - **6 张评测集真 FiveM 实拍 A/B 验收（`scripts/eval_v4_vs_v3.py` → `datasets/eval/v4_vs_v3_comparison.png`）**：
+    - 6 张平均真渲染 Centered CLIP 从 `+0.0231` 升至 **`+0.0793`**（**3.4×**）：`06_edison` 由欧美大叔 `M=37,F=44`（`-0.104`）跃迁为东亚青年 `M=35,F=7`（`+0.095`，**`+0.198`**）；`04_al_pacino` 翻倍至 `+0.173`；`02_leonardo` 消除老态眼袋；`05_geralt` 提升 `+0.120`。
+    - **遗留 2 个待修点（供下一阶段深化路线 A 直接接力）**：① `core/appearance.py` 整图 98 分位白参考会被银白头发（如杰洛特）拉偏导致误判 `tan`，应改为仅在面部皮肤内部采样高光；② 3,000 样本均分 528 对父母仍存在一定代理虚高（`surr_clip ~0.35` vs 真渲染 `~0.10`），需扩采至 10,000 张并升级为伏羲 F2P 完整形态（图像级 Imitator + BiSeNet Face Parsing 语义分割 Loss）。
 
 ### 下一步（动态参考）
-1. 基于当前 `main` 基线开新分支，专门攻克**真人照相似度瓶颈**（探索更高保真跨域身份/几何对齐、优化目标升级与实机闭环量化评测）
-2. 扩充 10–15 张真人闭环评测集，以“原照 vs FiveM 回放渲染图”客观指标 + 目视验收驱动迭代
-3. 先跑 `ff_collect female 3` 验证女性外观无异常，再采 `ff_collect_parents female` + `ff_collect female 3000` 训出女性模型
+1. **深化路线 A（伏羲 F2P 完整形态）**：先修 `core/appearance.py` 内部高光白参考与代理正则化，随后男性扩采至 10,000 张，构建轻量化 **图像级 Imitator（`params -> 256×256`）+ BiSeNet Face Parsing（五官语义分割 Loss）+ Centered CLIP**，用 `scripts/eval_v4_vs_v3.py` 持续以真 FiveM 实拍闭环验收
+2. 扩充 10–15 张多样化真人评测集，持续以真引擎实拍客观指标 + 目视验收驱动迭代
+3. 先跑 `ff_collect female 3` 验证女性外观无异常，再采 `ff_collect_parents female` + `ff_collect female 3000+` 训出女性模型
 4. 进官方 GTA Online 核对 11 个拖动区轴向与中英文父母名并更新 `adapters/gta/ui_mapping.py` / `config.py`，随后封装可视化对照卡前端

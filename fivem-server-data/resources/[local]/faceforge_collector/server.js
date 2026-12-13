@@ -200,3 +200,119 @@ onNet('faceforge:captureSample', (reqId, sample) => {
     emitNet('faceforge:captureDone', src, { reqId, ok: false, error: String(err) });
   }
 });
+
+// ============================================================================
+// Python <-> FiveM Batch Render Bridge (for true-engine evaluation & optimization)
+// ============================================================================
+const BRIDGE_DIR = path.join(OUTPUT_ROOT, 'bridge');
+const BRIDGE_REQ_PATH = path.join(BRIDGE_DIR, 'request.json');
+const BRIDGE_READY_PATH = path.join(BRIDGE_DIR, 'ready.json');
+
+let bridgeClientSrc = null;
+let bridgeBusy = false;
+let lastBridgeBatchId = null;
+
+function removeFileSafe(filePath) {
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch (_) {}
+}
+
+onNet('faceforge:bridgeRegister', (gender) => {
+  const src = global.source;
+  ensureDir(BRIDGE_DIR);
+  bridgeClientSrc = src;
+  bridgeBusy = false;
+  lastBridgeBatchId = null;
+  removeFileSafe(BRIDGE_REQ_PATH);
+  writeAtomic(
+    BRIDGE_READY_PATH,
+    JSON.stringify({ ready: true, src, gender: gender || 'male', timestamp: new Date().toISOString() }, null, 2),
+  );
+  console.log(`[FaceForge] Bridge registered by client ${src} (gender=${gender || 'male'}). Listening at ${BRIDGE_DIR}`);
+});
+
+onNet('faceforge:bridgeUnregister', () => {
+  if (global.source === bridgeClientSrc) {
+    bridgeClientSrc = null;
+    bridgeBusy = false;
+    removeFileSafe(BRIDGE_READY_PATH);
+    console.log('[FaceForge] Bridge unregistered.');
+  }
+});
+
+on('playerDropped', () => {
+  if (global.source === bridgeClientSrc) {
+    bridgeClientSrc = null;
+    bridgeBusy = false;
+    removeFileSafe(BRIDGE_READY_PATH);
+    console.log('[FaceForge] Bridge client dropped; bridge cleared.');
+  }
+});
+
+onNet('faceforge:bridgeCaptureSample', (reqId, batchId, itemId) => {
+  const src = global.source;
+  const safeBatch = /^[a-z0-9_\-]+$/i.test(String(batchId || '')) ? String(batchId) : 'default';
+  const safeItem = /^[a-z0-9_\-]+$/i.test(String(itemId || '')) ? String(itemId) : '000';
+  const targetDir = path.join(BRIDGE_DIR, safeBatch);
+  ensureDir(targetDir);
+
+  try {
+    exports.screencapture.serverCapture(
+      src,
+      CAPTURE_OPTIONS,
+      (data) => {
+        try {
+          const buf = toImageBuffer(data);
+          if (!buf || buf.length < 1024) {
+            emitNet('faceforge:captureDone', src, { reqId, ok: false, error: 'Empty bridge screenshot buffer' });
+            return;
+          }
+          const imgPath = path.join(targetDir, `${safeItem}.${CAPTURE_OPTIONS.encoding}`);
+          writeAtomic(imgPath, buf);
+          emitNet('faceforge:captureDone', src, { reqId, ok: true, id: safeItem, bytes: buf.length });
+        } catch (err) {
+          emitNet('faceforge:captureDone', src, { reqId, ok: false, error: String(err) });
+        }
+      },
+      'base64',
+    );
+  } catch (err) {
+    emitNet('faceforge:captureDone', src, { reqId, ok: false, error: String(err) });
+  }
+});
+
+onNet('faceforge:bridgeBatchDone', (summary) => {
+  bridgeBusy = false;
+  if (!summary || !summary.batch_id) return;
+  const safeBatch = /^[a-z0-9_\-]+$/i.test(String(summary.batch_id)) ? String(summary.batch_id) : 'default';
+  const targetDir = path.join(BRIDGE_DIR, safeBatch);
+  ensureDir(targetDir);
+  writeAtomic(
+    path.join(targetDir, 'done.json'),
+    JSON.stringify({ ...summary, timestamp: new Date().toISOString() }, null, 2),
+  );
+  console.log(
+    `[FaceForge] Bridge batch ${safeBatch} done: ok=${summary.ok}/${summary.total} in ${(summary.elapsed_sec || 0).toFixed(1)}s`,
+  );
+});
+
+setInterval(() => {
+  if (bridgeClientSrc === null || bridgeBusy) return;
+  if (!fs.existsSync(BRIDGE_REQ_PATH)) return;
+  try {
+    const raw = fs.readFileSync(BRIDGE_REQ_PATH, 'utf8');
+    const req = JSON.parse(raw);
+    if (!req || !req.batch_id || !Array.isArray(req.items) || req.items.length === 0) return;
+    if (req.batch_id === lastBridgeBatchId) return;
+
+    bridgeBusy = true;
+    lastBridgeBatchId = req.batch_id;
+    removeFileSafe(BRIDGE_REQ_PATH);
+    console.log(`[FaceForge] Dispatching bridge batch ${req.batch_id} (${req.items.length} items) to client ${bridgeClientSrc}`);
+    emitNet('faceforge:bridgeRunBatch', bridgeClientSrc, req);
+  } catch (err) {
+    // Ignore transient half-written file (Python uses atomic rename, but guard anyway)
+    console.error('[FaceForge] Bridge request read error:', err);
+  }
+}, 120);

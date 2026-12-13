@@ -13,6 +13,7 @@ dependencies = [
     "insightface>=0.7.3",
     "onnxruntime-gpu>=1.19",
     "mediapipe>=0.10.14",
+    "open-clip-torch>=4.3.0",
 ]
 
 [tool.uv.sources]

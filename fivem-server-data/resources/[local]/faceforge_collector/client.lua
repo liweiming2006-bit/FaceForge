@@ -21,6 +21,7 @@ local HAIR_DRAWABLE = {
 
 local isStudioActive = false
 local isCollecting = false
+local isBridgeActive = false
 local activeCam = nil
 local currentGender = 'male'
 local pendingCapture = nil
@@ -221,6 +222,10 @@ end
 
 local function stopStudio()
     isCollecting = false
+    if isBridgeActive then
+        isBridgeActive = false
+        TriggerServerEvent('faceforge:bridgeUnregister')
+    end
     isStudioActive = false
     pendingCapture = nil
 
@@ -730,6 +735,122 @@ RegisterCommand('ff_apply', function(_, args)
     log(('Loading face params from output/%s...'):format(fileName))
     TriggerServerEvent('faceforge:requestApply', fileName)
 end, false)
+
+local function captureBridgeItem(batchId, itemId)
+    requestCounter = requestCounter + 1
+    local reqId = requestCounter
+    pendingCapture = { reqId = reqId, done = false, result = nil }
+    if itemId ~= nil then
+        TriggerServerEvent('faceforge:bridgeCaptureSample', reqId, batchId, itemId)
+    else
+        TriggerServerEvent('faceforge:warmupShot', reqId)
+    end
+
+    local deadline = GetGameTimer() + 30000
+    while pendingCapture and not pendingCapture.done and isBridgeActive do
+        Wait(10)
+        if GetGameTimer() > deadline then
+            break
+        end
+    end
+
+    local res = pendingCapture and pendingCapture.result or nil
+    pendingCapture = nil
+    return res
+end
+
+RegisterCommand('ff_bridge', function(_, args)
+    if isCollecting then
+        log('Cannot start bridge while collection is running. Use /ff_stop first.')
+        return
+    end
+    local gender = (args[1] == 'female') and 'female' or 'male'
+    CreateThread(function()
+        if not setupStudio(gender) then
+            return
+        end
+        isBridgeActive = true
+        TriggerServerEvent('faceforge:bridgeRegister', gender)
+        log(('Bridge ACTIVE (gender=%s). Close F8 and run Python optimization scripts; use /ff_stop to exit.'):format(gender))
+    end)
+end, false)
+
+RegisterNetEvent('faceforge:bridgeRunBatch', function(req)
+    if not isBridgeActive or not req or not req.batch_id or not req.items then
+        return
+    end
+
+    CreateThread(function()
+        local gender = (req.gender == 'female') and 'female' or 'male'
+        if not isStudioActive or currentGender ~= gender then
+            if not setupStudio(gender) then
+                TriggerServerEvent('faceforge:bridgeBatchDone', {
+                    batch_id = req.batch_id,
+                    ok = 0,
+                    failed = #req.items,
+                    total = #req.items,
+                    elapsed_sec = 0.0,
+                    error = 'setupStudio failed',
+                })
+                return
+            end
+        end
+
+        local ped = PlayerPedId()
+        local items = req.items
+        local total = #items
+        local okCount = 0
+        local failCount = 0
+        local startTime = GetGameTimer()
+        local prevItem = nil
+
+        -- Pipelined capture (same 1-frame lag alignment verified by ff_verify_sync)
+        for i = 1, total do
+            if not isBridgeActive then
+                break
+            end
+            local item = items[i]
+            local applied = applyFaceParams(ped, item)
+            if not applied then
+                failCount = failCount + 1
+            else
+                applyAppearanceParams(ped, gender, item.appearance)
+                aimCameraAtHead(ped)
+                Wait(120)
+
+                local res = captureBridgeItem(req.batch_id, prevItem and prevItem.id or nil)
+                if prevItem ~= nil then
+                    if res and res.ok then
+                        okCount = okCount + 1
+                    else
+                        failCount = failCount + 1
+                    end
+                end
+                prevItem = item
+            end
+        end
+
+        -- Flush the final latched face
+        if prevItem ~= nil and isBridgeActive then
+            local res = captureBridgeItem(req.batch_id, prevItem.id)
+            if res and res.ok then
+                okCount = okCount + 1
+            else
+                failCount = failCount + 1
+            end
+        end
+
+        local elapsedSec = (GetGameTimer() - startTime) / 1000.0
+        log(('Bridge batch %s finished: ok=%d/%d in %.1fs'):format(req.batch_id, okCount, total, elapsedSec))
+        TriggerServerEvent('faceforge:bridgeBatchDone', {
+            batch_id = req.batch_id,
+            ok = okCount,
+            failed = failCount,
+            total = total,
+            elapsed_sec = elapsedSec,
+        })
+    end)
+end)
 
 RegisterCommand('ff_stop', function()
     stopStudio()
