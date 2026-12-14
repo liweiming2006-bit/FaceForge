@@ -63,7 +63,25 @@ def predict_photo(
 
     surrogate_path = ckpt_path.parent / "surrogate.pt"
     v4_clip_path = Path(__file__).resolve().parent.parent.parent / "models" / f"gta_v4_{gender}_clip_surrogate.pt"
-    if mode == "optimize" and (v4_clip_path.exists() or surrogate_path.exists()):
+    if mode == "f2p":
+        from adapters.gta.f2p_optimizer import F2POptimizer
+
+        clip_ext = FaceCLIPExtractor(use_gpu=use_gpu)
+        target_clip = clip_ext.extract_from_rgb(rgb, feats.landmarks_3d, use_flip_tta=use_flip_tta)
+        ratios = feats.geom_descriptor[-18:].astype(np.float32)
+        if feats_flip is not None and feats_flip.geom_descriptor is not None:
+            ratios = 0.5 * (ratios + feats_flip.geom_descriptor[-18:].astype(np.float32))
+        f2p_opt = F2POptimizer(gender=gender, use_gpu=use_gpu)
+        result = f2p_opt.optimize(
+            target_rgb=rgb,
+            target_landmarks_3d=feats.landmarks_3d,
+            target_arcface=arcface,
+            target_clip=target_clip,
+            appearance=appearance,
+            target_ratios=ratios,
+        )
+        result["det_score"] = round(float(feats.det_score), 4)
+    elif mode == "optimize" and (v4_clip_path.exists() or surrogate_path.exists()):
         target_clip = None
         if v4_clip_path.exists():
             clip_ext = FaceCLIPExtractor(use_gpu=use_gpu)
@@ -148,7 +166,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Predict GTA face & appearance parameters from a photo.")
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--mode", choices=["optimize", "mlp"], default="optimize")
+    parser.add_argument("--mode", choices=["optimize", "f2p", "mlp"], default="optimize")
     parser.add_argument("--no-appearance", action="store_true", help="Omit recommended hair/beard/eyebrow/eye/ageing")
     parser.add_argument("--no-flip-tta", action="store_true", help="Disable Horizontal Flip TTA")
     parser.add_argument("--domain-shift", type=Path, default=None, help="Optional .npz with mu_real & mu_game (mlp mode)")

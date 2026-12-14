@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-13 15:49（北京时间）
+最后更新：2026-12-14 17:15（北京时间）
 
 ## 一、项目目标
 
@@ -192,9 +192,34 @@ D:\Projects\FaceForge\
   - **6 张评测集真 FiveM 实拍 A/B 验收（`scripts/eval_v4_vs_v3.py` → `datasets/eval/v4_vs_v3_comparison.png`）**：
     - 6 张平均真渲染 Centered CLIP 从 `+0.0231` 升至 **`+0.0793`**（**3.4×**）：`06_edison` 由欧美大叔 `M=37,F=44`（`-0.104`）跃迁为东亚青年 `M=35,F=7`（`+0.095`，**`+0.198`**）；`04_al_pacino` 翻倍至 `+0.173`；`02_leonardo` 消除老态眼袋；`05_geralt` 提升 `+0.120`。
     - **遗留 2 个待修点（供下一阶段深化路线 A 直接接力）**：① `core/appearance.py` 整图 98 分位白参考会被银白头发（如杰洛特）拉偏导致误判 `tan`，应改为仅在面部皮肤内部采样高光；② 3,000 样本均分 528 对父母仍存在一定代理虚高（`surr_clip ~0.35` vs 真渲染 `~0.10`），需扩采至 10,000 张并升级为伏羲 F2P 完整形态（图像级 Imitator + BiSeNet Face Parsing 语义分割 Loss）。
+- [x] **深化路线 A（v4.1 修复 + 伏羲 F2P 完整形态首版闭环落地，2026-12-13）**：
+  - **v4.1 白参考与代理正则修复**：
+    - `core/appearance.py`：将白参考从“整图 98 分位 + 硬底 0.78”改为严格位于面部内侧皮肤区（内双颊 + 鼻梁 15 个点，92 分位 + 动态底 0.65），彻底免疫银白发/亮背景/胡须干扰：`05_geralt` 由 `tan (0.58)` 恢复为 `medium (0.77)`，`04_al_pacino` 由饱和 `very_fair (0.97)` 恢复为 `medium (0.82)`，同时深肤色父母（`father_02/14`）稳定保持 `dark (0.57–0.58)`。
+    - `adapters/gta/optimizer.py`：收紧 v4 特征幅值与 L2 正则（强特征上限 `0.70 -> 0.58`、L2 权重 `0.08 -> 0.35`、弱特征 `0.60 -> 1.20`、几何比例权重 `0.22 -> 0.30`），显著压低代理虚高。
+  - **伏羲 F2P 图像级 Imitator + BiSeNet Face Parsing + Centered CLIP 完整管线（适配 RTX 4060 8GB）**：
+    - `core/face_parsing.py`：落地游戏无关 19 类 CelebAMask-HQ BiSeNet（权重 `models/pretrained/bisenet/79999_iter.pth` 严格加载通过），实现可微 9 大核心五官（皮肤轮廓/左右眉/左右眼/鼻/上下唇/内口）Soft-Dice + L1 + 语义特征余弦 Loss，并自动屏蔽眼镜（`eye_g`）、头发（`hair`）、帽子与衣物遮挡。
+    - `core/clip_extractor.py`：新增可微 `encode_tensor()` 接口，支持从 Imitator 渲染图直接反向传播 Centered OpenCLIP 梯度。
+    - `adapters/gta/imitator.py` & `adapters/gta/train_imitator.py`：构建物理对齐 GTA `SetPedHeadBlendData` 的轻量化 FiLM 残差上采样图像级 Imitator（`params -> 256×256`，4.86M 参数，训练 `batch=16` FP16 峰值显存仅 **3.39 GB**，推理优化 `batch=8` 仅 **2.74 GB**）。
+    - 完成 3,000 张男性样本 256×256 紧对齐裁切（`scripts/prepare_imitator_crops.py`，0 fallback）与首版 Imitator 35 epochs 训练（`models/gta_f2p_male_imitator.pt`，**`val_psnr = 29.36 dB`**，`val_l1 = 0.01938`，未见验证集五官与脸型高度还原）。
+    - 落地两阶段图像级优化器 `adapters/gta/f2p_optimizer.py`（Stage 1 528 对初筛 Diverse Top-8 → Stage 2 可微 `Imitator + BiSeNet + Centered CLIP` 联合优化，单张 ~10s）、接入 `adapters/gta/predict.py --mode f2p`，并新增真引擎 A/B 脚本 `scripts/eval_f2p_vs_v4.py` 与一键扩采重训脚本 `scripts/train_f2p_pipeline.py`。
+  - **6 张评测集真 FiveM 实拍 A/B 验收（`v4.1` vs `v3` & `v5 F2P 3k` vs `v4.1`）**：
+    - `v4.1 vs v3`（`datasets/eval/v4_vs_v3_comparison.png`）：6 图平均 Centered CLIP 由 `v3 +0.0223` / `v4.0 +0.0793` 跃升至 **`+0.0946`**（`06_edison` 达 **`+0.206`**，`05_geralt` 肤色与 `03_rdj` 皱眉均彻底修复）。
+    - `v5 F2P (3k, parse_weight=0.5) vs v4.1`（`datasets/eval/f2p_vs_v4_comparison.png`）：仅用 3,000 样本训练的首版图像级 F2P 已在真 FiveM 实拍中双指标反超 `v4.1`——6 图平均 Centered CLIP **`+0.0897 → +0.0950`**、BiSeNet 五官解析误差 **`1.0583 → 1.0214`**（且 `06_edison` 的 F2P 帧恰逢 FiveM 角色眨眼闭眼被压低；`05_geralt` 跃升 `+0.075 → +0.155`、`02_leonardo` `+0.070 → +0.099`、`03_rdj` `+0.037 → +0.060`、`04_al_pacino` `+0.170 → +0.183` 且 `parse` 降 `0.259`），肉眼神似度与五官轮廓显著跃升。
+- [x] **男性样本扩采至 10,000 张 + 10k 全量 F2P 重训完成（2026-12-13）**：
+  - 补采 7,000 张男性样本并同步去重合并，通过 10,000 张全量像素 QA（**`10,000 / 10,000` 有效、0 异常、0 孤儿、0 重复帧**，父母覆盖 24/24 与 22/22）。
+  - 全自动增量完成 10,000 张 758 维特征、OpenCLIP 缓存与 256×256 对齐裁切（`0 fallback`）。
+  - **10k Stage-1 跨画风代理**（`models/gta_v4_male_clip_surrogate.pt`）：`val_clip_centered_cos` **`0.7811 → 0.8191`**，`val_ratio_smooth_l1` **`0.2274 → 0.1933`**（-15.0%），`val_arcface_cos` **`0.8916 → 0.9234`**。
+  - **10k Stage-2 图像级 Imitator**（`models/gta_f2p_male_imitator.pt`，25 epochs，9,200 train / 800 val，峰值显存 3.39 GB）：突破 **`val_psnr = 30.05 dB`**（`val_l1 = 0.01776`，较 3k `29.36 dB` 显著提升），验证图全人种五官轮廓还原清晰。
+  - **10k 终版真 FiveM 实拍 A/B 验收（`datasets/eval/f2p_10k_vs_v4_comparison.png`，2026-12-14）**：
+    - 6 图平均真渲染 Centered CLIP 再创历史新高：**`+0.1075`**（较 `v3 +0.0223` 提升 **4.8×**，较 `v4.0 +0.0793` 提升 **+35.6%**，较同批 10k `v4.1 +0.0871` 提升 **+23.4%**，且 6/6 全部转正、5/6 反超 `v4.1`），BiSeNet 五官解析误差同步降至 **`1.0089`**，ArcFace 同步领先（`+0.0095 vs +0.0018`）。
+    - 重点难例突破：`01_selfie`（戴眼镜刘海东亚自拍）首次稳定命中东亚父 `F=7`（`clip +0.049 → +0.092`，`parse 1.147 → 1.091`）；`02_leonardo` `+0.105 → +0.115`；`03_rdj` `+0.047 → +0.079`；`04_al_pacino` `+0.145 → +0.154`；`05_geralt` 命中 `F=44`（`clip +0.029 → +0.103`，`arc +0.248`）；`06_edison` 五官解析误差创全场最低 **`0.778`**。
 
-### 下一步（动态参考）
-1. **深化路线 A（伏羲 F2P 完整形态）**：先修 `core/appearance.py` 内部高光白参考与代理正则化，随后男性扩采至 10,000 张，构建轻量化 **图像级 Imitator（`params -> 256×256`）+ BiSeNet Face Parsing（五官语义分割 Loss）+ Centered CLIP**，用 `scripts/eval_v4_vs_v3.py` 持续以真 FiveM 实拍闭环验收
-2. 扩充 10–15 张多样化真人评测集，持续以真引擎实拍客观指标 + 目视验收驱动迭代
-3. 先跑 `ff_collect female 3` 验证女性外观无异常，再采 `ff_collect_parents female` + `ff_collect female 3000+` 训出女性模型
-4. 进官方 GTA Online 核对 11 个拖动区轴向与中英文父母名并更新 `adapters/gta/ui_mapping.py` / `config.py`，随后封装可视化对照卡前端
+### 下一步（后续 5 大优化路线与近期规划，按当前推进顺序）
+1. **【当前优先 · 方向 5】扩充 12–15 张多样化评测集 + 官方 GTA Online 11 项面板轴向实机核对**：
+   - 将男性评测集由 6 张扩充至 12–15 张（补齐深肤色、圆脸/方脸、老年、不同光照等，防止在 6 张图上调参过拟合）；
+   - 进官方 GTA Online 捏脸室实机核对 11 个 2D 触摸板横竖轴极性与中英文父母列表顺序，校准 `adapters/gta/ui_mapping.py` 与 `adapters/gta/config.py`，并决定是否将 `predict.py` 默认模式切为 `--mode f2p`。
+2. **【方向 1 · 最高视觉 ROI】外观层图鉴视觉匹配（发型 / 胡须 / 眉形）**：在 FiveM 用固定标准脸采集官方全发型、29 款胡须与 34 款眉形图鉴，用 BiSeNet 掩码形状 + OpenCLIP 近邻匹配替代 `adapters/gta/appearance_mapping.py` 当前的少量硬编码规则。
+3. **【方向 2 · 纯算法零采集】F2P Stage-2 融合显式几何比例 + 五官局部 ROI 加权**：在 `adapters/gta/f2p_optimizer.py` Stage 2 中合入 `v4` 代理的 16 维正面显式几何比例约束（`ratios_norm`）与眼/眉/鼻/口局部包围盒加权 Dice Loss，在保持神态优势的同时进一步压低 `rat` 几何误差。
+4. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
+5. **【方向 4 · 肤质细节】低透明度肤质叠加层**：按照片皮肤纹理适度映射 `Complexion (overlay 6)`、`Sun Damage (overlay 7)`、`Moles/Freckles (overlay 9)`（透明度 `0.15–0.35`），消除默认素模“平滑塑料感”。
+6. **女性分支与玩家前端封装**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` 复现女性 10k F2P 管线，并封装玩家可用的可视化 2D 网格对照卡前端。

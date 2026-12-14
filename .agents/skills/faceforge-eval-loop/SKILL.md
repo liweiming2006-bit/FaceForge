@@ -31,16 +31,21 @@ description: >-
    ff_bridge male
    ```
    看到 `[FaceForge] Bridge ACTIVE` 后**关闭 F8 控制台**（防止遮挡截图）。
-2. 在项目根目录运行批量对照脚本（约 20 秒拍完全部样本并生成并排拼图）：
+2. 在项目根目录运行批量对照脚本（实拍全部样本并生成并排拼图）：
    ```powershell
+   # v5 F2P (10k Imitator + BiSeNet + CLIP) vs v4.1 对照（当前主力标尺）
+   .venv\Scripts\python.exe scripts\eval_f2p_vs_v4.py --parse-weight 0.5 --out datasets/eval/f2p_10k_vs_v4_comparison.png
+
+   # v4.1 vs v3 历史回归对照
    .venv\Scripts\python.exe scripts\eval_v4_vs_v3.py
    ```
    - 离线快速初筛（不连 FiveM，仅查父母/肤色/参数分布）：加 `--offline`。
-3. 必须使用 `read_file` 打开生成的拼图（`datasets/eval/v4_vs_v3_comparison.png` 或自定义输出图）进行**目视验收**，不可仅凭终端数字下结论。
+3. 必须使用 `read_file` 打开生成的拼图（`datasets/eval/f2p_10k_vs_v4_comparison.png` 或 `v4_vs_v3_comparison.png`）进行**目视验收**（重点排查 F8 控制台未关闭遮挡或角色偶发眨眼帧），不可仅凭终端数字下结论。
 
 ### 2.2 单张推理与游戏内 360° 预览
 ```powershell
-.venv\Scripts\python.exe -m adapters.gta.predict --image datasets/eval/male/06_edison.jpg --checkpoint models/gta_v2_male_cycle/best.pt --mode optimize --send-to-fivem --fivem-name apply.json
+# 推荐主力：10k F2P 图像级优化（--mode f2p，约 10 秒/张）
+.venv\Scripts\python.exe -m adapters.gta.predict --image datasets/eval/male/01_selfie.jpg --checkpoint models/gta_v2_male_cycle/best.pt --mode f2p --send-to-fivem --fivem-name apply.json
 ```
 在 FiveM F8 中运行 `ff_apply apply.json` 即可在捏脸室实机检查侧面与光照表现。
 

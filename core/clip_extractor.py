@@ -103,8 +103,24 @@ class FaceCLIPExtractor:
             device=self.device,
         )
         model.eval()
+        for p in model.parameters():
+            p.requires_grad_(False)
         self._model = model
         self._preprocess = preprocess
+        self._clip_mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=self.device).view(1, 3, 1, 1)
+        self._clip_std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=self.device).view(1, 3, 1, 1)
+
+    def encode_tensor(self, img_01: torch.Tensor) -> torch.Tensor:
+        """Differentiable OpenCLIP encoding for `(B, 3, H, W)` RGB tensor in `[0, 1]` -> `(B, 512)` L2-normalized."""
+        self._ensure_loaded()
+        assert self._model is not None
+        x = img_01
+        if x.shape[-2:] != (224, 224):
+            x = torch.nn.functional.interpolate(x, size=(224, 224), mode="bicubic", align_corners=False).clamp(0.0, 1.0)
+        x = (x - self._clip_mean.to(x.dtype)) / self._clip_std.to(x.dtype)
+        feats = self._model.encode_image(x)
+        feats = feats.float()
+        return feats / feats.norm(dim=-1, keepdim=True).clamp_min(1e-8)
 
     @torch.no_grad()
     def extract_crops(self, crops_rgb: list[np.ndarray], batch_size: int = 64) -> np.ndarray:

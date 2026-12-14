@@ -22,6 +22,8 @@ import numpy as np
 # MediaPipe FaceMesh 478-point landmark groups
 _LEFT_CHEEK = (50, 101, 118, 119, 123, 205, 206)
 _RIGHT_CHEEK = (280, 330, 347, 348, 352, 425, 426)
+# Strictly interior skin landmarks (inner cheeks + nose bridge, far from hairline/side-hair/beard)
+_INNER_SKIN_HIGHLIGHT = (50, 101, 118, 119, 205, 280, 330, 347, 348, 425, 6, 197, 195, 5, 4)
 _FOREHEAD = (10, 151, 9, 108, 337)
 _LEFT_BROW = (70, 63, 105, 66, 107)
 _RIGHT_BROW = (300, 293, 334, 296, 336)
@@ -240,8 +242,9 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
     )
     cheek_lab = _trimmed_median_lab(cheek_px, trim=0.15)
 
-    # White reference: combine bright eye-contour pixels (95th pct) with face-region highlight
-    # (98th pct) and a floor of 0.78 so dark eyelids never collapse white_ref and saturate rel_skin_l to 1.0
+    # White reference: sample strictly inside interior face skin (inner cheeks + nose bridge,
+    # immune to silver/white hair, bright backgrounds, and beard) combined with eye-contour sclera.
+    # Floor of 0.65 prevents dark skin from being over-brightened while allowing low-key pale lighting.
     eye_px = np.concatenate(
         [
             _sample_points_patches(work_lab, pts, _LEFT_EYE_CONTOUR, max(2, r_small // 2)),
@@ -249,9 +252,10 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
         ],
         axis=0,
     )
-    sclera_l = float(np.percentile(eye_px[:, 0], 95)) if len(eye_px) > 5 else 0.82
-    face_hi_l = float(np.percentile(work_lab[:, :, 0], 98))
-    white_ref = max(0.78, min(0.98, max(sclera_l, 0.92 * face_hi_l)))
+    sclera_l = float(np.percentile(eye_px[:, 0], 95)) if len(eye_px) > 5 else 0.78
+    inner_skin_px = _sample_points_patches(work_lab, pts, _INNER_SKIN_HIGHLIGHT, max(2, r_small // 2))
+    face_hi_l = float(np.percentile(inner_skin_px[:, 0], 92)) if len(inner_skin_px) > 5 else 0.78
+    white_ref = max(0.65, min(0.96, max(sclera_l, 0.96 * face_hi_l)))
     rel_skin_l = float(np.clip(cheek_lab[0] / white_ref, 0.25, 0.98))
 
     # Map relative lightness + absolute guard into universal skin tier

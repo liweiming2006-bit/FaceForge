@@ -169,20 +169,20 @@ def _optimize_cross_domain_v4(
     else:
         shape_min, shape_max = 0.04, 0.55
 
-    feat_max = torch.full((1, NUM_FACE_FEATURES), 0.70, device=device, dtype=torch.float32)
+    feat_max = torch.full((1, NUM_FACE_FEATURES), 0.58, device=device, dtype=torch.float32)
     for w_idx in _WEAK_FEATURE_INDICES:
-        feat_max[0, w_idx] = 0.15
-    feat_max[0, 5] = 0.08  # nose_bone_twist
+        feat_max[0, w_idx] = 0.12
+    feat_max[0, 5] = 0.06  # nose_bone_twist
 
-    reg_weights = torch.full((1, NUM_FACE_FEATURES), 0.08, device=device, dtype=torch.float32)
+    reg_weights = torch.full((1, NUM_FACE_FEATURES), 0.35, device=device, dtype=torch.float32)
     for w_idx in _WEAK_FEATURE_INDICES:
-        reg_weights[0, w_idx] = 0.60
+        reg_weights[0, w_idx] = 1.20
 
     raw_shape = torch.zeros(n_cand, device=device, requires_grad=True)
     raw_skin = torch.zeros(n_cand, device=device, requires_grad=True)
     raw_feats = torch.zeros((n_cand, NUM_FACE_FEATURES), device=device, requires_grad=True)
 
-    opt = torch.optim.Adam([raw_shape, raw_skin, raw_feats], lr=0.05)
+    opt = torch.optim.Adam([raw_shape, raw_skin, raw_feats], lr=0.04)
 
     for _ in range(steps):
         opt.zero_grad()
@@ -206,7 +206,7 @@ def _optimize_cross_domain_v4(
         feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
 
         # Primary cross-domain objective: Centered CLIP + frontal geometry ratios + mild ArcFace + skin
-        loss = (1.0 - clip_cos) * 1.8 + 0.22 * rat_err + 0.25 * (1.0 - arc_cos) + skin_loss + feat_reg
+        loss = (1.0 - clip_cos) * 1.8 + 0.30 * rat_err + 0.25 * (1.0 - arc_cos) + skin_loss + feat_reg
         loss.sum().backward()
         opt.step()
 
@@ -228,7 +228,7 @@ def _optimize_cross_domain_v4(
         skin_loss = 3.0 * (pred_l - target_l_t) ** 2
         feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
 
-        total_score = 1.8 * clip_cos + 0.25 * arc_cos - 0.22 * rat_err - skin_loss - feat_reg
+        total_score = 1.8 * clip_cos + 0.25 * arc_cos - 0.30 * rat_err - skin_loss - feat_reg
         best_i = int(torch.argmax(total_score).item())
         best_mid, best_fid = cand_pairs[best_i]
 
