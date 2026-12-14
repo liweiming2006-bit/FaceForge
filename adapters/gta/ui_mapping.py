@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from adapters.gta.config import FATHER_NAMES, MOTHER_NAMES
+from adapters.gta.config import FATHER_NAMES, FATHER_NAMES_ZH, MOTHER_NAMES, MOTHER_NAMES_ZH
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class UIControlSpec:
     """Mapping from FiveM SetPedFaceFeature indices to an official GTA Online UI control."""
 
     name: str
+    name_zh: str
     x_index: Optional[int]  # Horizontal slider/grid axis (-1 left .. +1 right)
     y_index: Optional[int]  # Vertical grid axis (-1 top .. +1 bottom), None for 1D sliders
     x_labels: tuple[str, str] = ("Left", "Right")
@@ -26,19 +27,58 @@ class UIControlSpec:
 
 
 # Official GTA Online Features (11 items covering FiveM indices 0..18; index 19 is FiveM-only).
-# Invert flags can be tuned after in-game A/B verification without touching model weights.
+# Calibrated 2026-12-14 against official GTA Online Character Creator UI screenshots
+# + FiveM -1.0/+1.0 geometry reference sheet (5 inverted X axes corrected: Eyes, Nose Profile,
+# Cheeks, Lips, Chin Shape).
 GTAO_UI_CONTROLS: tuple[UIControlSpec, ...] = (
-    UIControlSpec("Brow", x_index=7, y_index=6, x_labels=("In", "Out"), y_labels=("Up", "Down")),
-    UIControlSpec("Eyes", x_index=11, y_index=None, x_labels=("Wide", "Squint")),
-    UIControlSpec("Nose", x_index=0, y_index=1, x_labels=("Narrow", "Wide"), y_labels=("Up", "Down")),
-    UIControlSpec("Nose Profile", x_index=2, y_index=3, x_labels=("Short", "Long"), y_labels=("Crooked", "Curved")),
-    UIControlSpec("Nose Tip", x_index=5, y_index=4, x_labels=("Left", "Right"), y_labels=("Tip Up", "Tip Down")),
-    UIControlSpec("Cheekbones", x_index=9, y_index=8, x_labels=("In", "Out"), y_labels=("Up", "Down")),
-    UIControlSpec("Cheeks", x_index=10, y_index=None, x_labels=("Gaunt", "Puffed")),
-    UIControlSpec("Lips", x_index=12, y_index=None, x_labels=("Fat", "Thin")),
-    UIControlSpec("Jaw", x_index=13, y_index=14, x_labels=("Narrow", "Wide"), y_labels=("Round", "Square")),
-    UIControlSpec("Chin Profile", x_index=16, y_index=15, x_labels=("In", "Out"), y_labels=("Up", "Down")),
-    UIControlSpec("Chin Shape", x_index=17, y_index=18, x_labels=("Pointed", "Square"), y_labels=("Simple", "Cleft")),
+    UIControlSpec("Brow", "眉毛", x_index=7, y_index=6, x_labels=("进/In", "出/Out"), y_labels=("上/Up", "下/Down")),
+    UIControlSpec("Eyes", "眼睛", x_index=11, y_index=None, x_labels=("眯眼/Squint", "圆睁/Wide"), x_invert=True),
+    UIControlSpec("Nose", "鼻子", x_index=0, y_index=1, x_labels=("窄/Narrow", "宽/Wide"), y_labels=("上/Up", "下/Down")),
+    UIControlSpec(
+        "Nose Profile",
+        "鼻形",
+        x_index=2,
+        y_index=3,
+        x_labels=("短/Short", "长/Long"),
+        y_labels=("外弯/Crooked", "内弯/Curved"),
+        x_invert=True,
+    ),
+    UIControlSpec(
+        "Nose Tip",
+        "鼻尖",
+        x_index=5,
+        y_index=4,
+        x_labels=("左歪/Left", "右歪/Right"),
+        y_labels=("上倾斜/Tip Up", "下倾斜/Tip Down"),
+    ),
+    UIControlSpec(
+        "Cheekbones",
+        "颧骨",
+        x_index=9,
+        y_index=8,
+        x_labels=("窄/In", "宽/Out"),
+        y_labels=("上/Up", "下/Down"),
+    ),
+    UIControlSpec("Cheeks", "脸颊", x_index=10, y_index=None, x_labels=("消瘦/Gaunt", "肿胀/Puffed"), x_invert=True),
+    UIControlSpec("Lips", "嘴唇", x_index=12, y_index=None, x_labels=("薄/Thin", "厚/Fat"), x_invert=True),
+    UIControlSpec("Jaw", "下巴", x_index=13, y_index=14, x_labels=("窄/Narrow", "宽/Wide"), y_labels=("圆/Round", "方/Square")),
+    UIControlSpec(
+        "Chin Profile",
+        "下巴轮廓",
+        x_index=16,
+        y_index=15,
+        x_labels=("进/In", "出/Out"),
+        y_labels=("上/Up", "下/Down"),
+    ),
+    UIControlSpec(
+        "Chin Shape",
+        "下巴形状",
+        x_index=17,
+        y_index=18,
+        x_labels=("方/Square", "尖/Pointed"),
+        y_labels=("肉感/Simple", "骨感/Cleft"),
+        x_invert=True,
+    ),
 )
 
 # Standard GTA V / FiveM convention: 0.0 = Mother (left), 1.0 = Father (right)
@@ -68,27 +108,28 @@ def format_gtao_card(params: dict) -> str:
     skin_tone = (1.0 - skin_mix) if SKIN_TONE_INVERT else skin_mix
 
     lines = [
-        "=== FaceForge -> GTA Online Character Creator Card ===",
-        f"Mother      : {MOTHER_NAMES.get(mother_id, 'Unknown')} (ID {mother_id})",
-        f"Father      : {FATHER_NAMES.get(father_id, 'Unknown')} (ID {father_id})",
-        f"Resemblance : {int(round(resemblance * 100)):3d}% (0% Mother <-> 100% Father)",
-        f"Skin Tone   : {int(round(skin_tone * 100)):3d}% (0% Mother <-> 100% Father)",
+        "=== FaceForge -> GTA Online 角色制作器对照卡 ===",
+        f"妈妈 (Mother)      : {MOTHER_NAMES_ZH.get(mother_id, '?')} / {MOTHER_NAMES.get(mother_id, 'Unknown')} (ID {mother_id})",
+        f"爸爸 (Father)      : {FATHER_NAMES_ZH.get(father_id, '?')} / {FATHER_NAMES.get(father_id, 'Unknown')} (ID {father_id})",
+        f"相似 (Resemblance) : {int(round(resemblance * 100)):3d}% (0% 妈妈 <-> 100% 爸爸)",
+        f"肤色 (Skin Tone)   : {int(round(skin_tone * 100)):3d}% (0% 妈妈 <-> 100% 爸爸)",
         "",
-        "Features (0% = Left/Top, 50% = Center, 100% = Right/Bottom):",
+        "容貌 (Features) — 0% = 最左/最上, 50% = 正中, 100% = 最右/最下:",
     ]
 
     for spec in GTAO_UI_CONTROLS:
+        label = f"{spec.name_zh} ({spec.name})"
         if spec.y_index is None:
             xv = _apply_sign(feats[spec.x_index], spec.x_invert)
             lines.append(
-                f"  - {spec.name:13s}: {spec.x_labels[0]}/{spec.x_labels[1]} = {_to_pct(xv):3d}% (raw {xv:+.3f})"
+                f"  - {label:22s}: {spec.x_labels[0]} <-> {spec.x_labels[1]} = {_to_pct(xv):3d}% (ui {xv:+.3f})"
             )
         else:
             xv = _apply_sign(feats[spec.x_index], spec.x_invert)
             yv = _apply_sign(feats[spec.y_index], spec.y_invert)
             lines.append(
-                f"  - {spec.name:13s}: X({spec.x_labels[0]}/{spec.x_labels[1]})={_to_pct(xv):3d}% ({xv:+.3f}), "
-                f"Y({spec.y_labels[0]}/{spec.y_labels[1]})={_to_pct(yv):3d}% ({yv:+.3f})"
+                f"  - {label:22s}: 横X({spec.x_labels[0]}<->{spec.x_labels[1]})={_to_pct(xv):3d}% ({xv:+.3f}), "
+                f"纵Y({spec.y_labels[0]}<->{spec.y_labels[1]})={_to_pct(yv):3d}% ({yv:+.3f})"
             )
 
     if len(feats) > 19:

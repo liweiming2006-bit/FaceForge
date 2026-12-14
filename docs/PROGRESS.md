@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-14 17:15（北京时间）
+最后更新：2026-12-14 17:28（北京时间）
 
 ## 一、项目目标
 
@@ -213,11 +213,23 @@ D:\Projects\FaceForge\
   - **10k 终版真 FiveM 实拍 A/B 验收（`datasets/eval/f2p_10k_vs_v4_comparison.png`，2026-12-14）**：
     - 6 图平均真渲染 Centered CLIP 再创历史新高：**`+0.1075`**（较 `v3 +0.0223` 提升 **4.8×**，较 `v4.0 +0.0793` 提升 **+35.6%**，较同批 10k `v4.1 +0.0871` 提升 **+23.4%**，且 6/6 全部转正、5/6 反超 `v4.1`），BiSeNet 五官解析误差同步降至 **`1.0089`**，ArcFace 同步领先（`+0.0095 vs +0.0018`）。
     - 重点难例突破：`01_selfie`（戴眼镜刘海东亚自拍）首次稳定命中东亚父 `F=7`（`clip +0.049 → +0.092`，`parse 1.147 → 1.091`）；`02_leonardo` `+0.105 → +0.115`；`03_rdj` `+0.047 → +0.079`；`04_al_pacino` `+0.145 → +0.154`；`05_geralt` 命中 `F=44`（`clip +0.029 → +0.103`，`arc +0.248`）；`06_edison` 五官解析误差创全场最低 **`0.778`**。
+- [x] **切换默认推理为 `f2p` + 扩充男性基准评测集至 14 张（2026-12-14）**：
+  - `adapters/gta/predict.py` 默认 `--mode` 改为 `f2p`（`f2p_optimizer.py` 默认 `parse_weight=0.5`；若目标性别尚无 Imitator 权重则自动平滑回退 `optimize`）。
+  - 从 Wikimedia 补齐 8 张多类型正脸照至 `datasets/eval/male/`（总计 **14 张**，新增 `07_idris_elba` 黑人、`08_morgan_freeman` 老年黑人、`09_shah_rukh_khan` 南亚、`10_pedro_pascal` 拉丁戴镜、`11_jason_statham` 光头胡茬、`12_tony_leung` 熟龄东亚、`13_keanu_reeves` 长发络腮胡、`14_bryan_cranston` 老年白人），全部通过人脸检测与目视筛选。
+  - 14 图离线体检暴露 2 条宝贵的新泛化线索（待下次开 FiveM `ff_bridge` 跑 14 图真引擎实拍重点核查）：① F2P 在多张跨人种图上偏爱通用型父亲 `F=13`（含 `07_idris_elba`）；② 舞台/高光皮质反射（如 `07_idris_elba`、`09_shah_rukh_khan`、`12_tony_leung`）会让 `rel_L` 略偏高。
+
+- [x] **官方 GTA Online 捏脸室 11 项面板轴向极性与中英文标签实机校准（2026-12-14）**：
+  - 结合官方 GTA Online 角色制作器 17 张实机截图（遗传 + 容貌 1/11–11/11 + 外貌）与 FiveM 原生 `-1.0/+1.0` 视觉对照图（`datasets/eval/fivem_axis_polarity_sheet.png`），逐项核对全部 19 个滑条与遗传滑条，**抓出并修复 5 个完全反向的横轴映射 Bug**（均位于 `adapters/gta/ui_mapping.py`，零重训）：
+    1. `眼睛 (Eyes, idx 11)`：官方 UI `左=眯眼 / 右=圆睁`，FiveM `-1=圆睁 / +1=眯眼` → 改为 `x_invert=True`；
+    2. `鼻形 (Nose Profile X, idx 2)`：官方 UI `左=短 / 右=长`，FiveM `-1=长 / +1=短` → 改为 `x_invert=True`；
+    3. `脸颊 (Cheeks, idx 10)`：官方 UI `左=消瘦 / 右=肿胀`，FiveM `-1=肿胀 / +1=消瘦` → 改为 `x_invert=True`；
+    4. `嘴唇 (Lips, idx 12)`：官方 UI `左=薄 / 右=厚`，FiveM `-1=厚 / +1=薄` → 改为 `x_invert=True`；
+    5. `下巴形状 (Chin Shape X, idx 17)`：官方 UI `左=方 / 右=尖`，FiveM `-1=尖 / +1=方` → 改为 `x_invert=True`；
+  - 实机确认 `遗传` 页 `相似 (Resemblance)` 与 `肤色 (Skin Tone)` 均为 `左=妈妈 (0%) / 右=爸爸 (100%)`；同步在 `adapters/gta/config.py` 与 `ui_mapping.py` 补齐官方简体中文父母名、面板名与双语对照卡输出（17 张官方实机截图已归档至 `datasets/ref/gtao_ui_screenshots/`，已被 `.gitignore` 忽略）。
+  - **侧脸 Z 轴待复核备忘（留待方向 3 实机侧视图顺手确认）**：`眉毛-进/出 (idx 7)`、`鼻形-外弯/内弯 (idx 3)`、`下巴轮廓-进/出 (idx 16)` 当前按 FiveM NativeDB 设为 `False` 且优化器限幅 `±0.12`，正面影响极小。
 
 ### 下一步（后续 5 大优化路线与近期规划，按当前推进顺序）
-1. **【当前优先 · 方向 5】扩充 12–15 张多样化评测集 + 官方 GTA Online 11 项面板轴向实机核对**：
-   - 将男性评测集由 6 张扩充至 12–15 张（补齐深肤色、圆脸/方脸、老年、不同光照等，防止在 6 张图上调参过拟合）；
-   - 进官方 GTA Online 捏脸室实机核对 11 个 2D 触摸板横竖轴极性与中英文父母列表顺序，校准 `adapters/gta/ui_mapping.py` 与 `adapters/gta/config.py`，并决定是否将 `predict.py` 默认模式切为 `--mode f2p`。
+1. **【当前优先 · 方向 5（余项）】扩充 12–15 张多样化评测集**：将男性评测集由 6 张扩充至 12–15 张（补齐深肤色、圆脸/方脸、老年、不同光照等，防止在 6 张图上调参过拟合），并决定是否将 `predict.py` 默认模式切为 `--mode f2p`。
 2. **【方向 1 · 最高视觉 ROI】外观层图鉴视觉匹配（发型 / 胡须 / 眉形）**：在 FiveM 用固定标准脸采集官方全发型、29 款胡须与 34 款眉形图鉴，用 BiSeNet 掩码形状 + OpenCLIP 近邻匹配替代 `adapters/gta/appearance_mapping.py` 当前的少量硬编码规则。
 3. **【方向 2 · 纯算法零采集】F2P Stage-2 融合显式几何比例 + 五官局部 ROI 加权**：在 `adapters/gta/f2p_optimizer.py` Stage 2 中合入 `v4` 代理的 16 维正面显式几何比例约束（`ratios_norm`）与眼/眉/鼻/口局部包围盒加权 Dice Loss，在保持神态优势的同时进一步压低 `rat` 几何误差。
 4. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
