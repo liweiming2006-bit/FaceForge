@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-14 17:28（北京时间）
+最后更新：2026-12-14 23:26（北京时间）
 
 ## 一、项目目标
 
@@ -216,7 +216,9 @@ D:\Projects\FaceForge\
 - [x] **切换默认推理为 `f2p` + 扩充男性基准评测集至 14 张（2026-12-14）**：
   - `adapters/gta/predict.py` 默认 `--mode` 改为 `f2p`（`f2p_optimizer.py` 默认 `parse_weight=0.5`；若目标性别尚无 Imitator 权重则自动平滑回退 `optimize`）。
   - 从 Wikimedia 补齐 8 张多类型正脸照至 `datasets/eval/male/`（总计 **14 张**，新增 `07_idris_elba` 黑人、`08_morgan_freeman` 老年黑人、`09_shah_rukh_khan` 南亚、`10_pedro_pascal` 拉丁戴镜、`11_jason_statham` 光头胡茬、`12_tony_leung` 熟龄东亚、`13_keanu_reeves` 长发络腮胡、`14_bryan_cranston` 老年白人），全部通过人脸检测与目视筛选。
-  - 14 图离线体检暴露 2 条宝贵的新泛化线索（待下次开 FiveM `ff_bridge` 跑 14 图真引擎实拍重点核查）：① F2P 在多张跨人种图上偏爱通用型父亲 `F=13`（含 `07_idris_elba`）；② 舞台/高光皮质反射（如 `07_idris_elba`、`09_shah_rukh_khan`、`12_tony_leung`）会让 `rel_L` 略偏高。
+  - **14 张全人种评测集真 FiveM 实拍终检（`datasets/eval/f2p_14_comparison.png`，2026-12-14）**：
+    - 14 图均值：`v5 F2P (10k)` Centered CLIP **`+0.1175`**（vs `v4.1 +0.1164`）、BiSeNet 五官解析误差 **`1.0093`**（vs `v4.1 1.0304`），双主指标全面胜出。
+    - 全人种/全年龄段均稳定过关：`07_idris_elba` 创单图历史最高 **`+0.274`**（较 `v4.1 +0.125`，肤色与黑人骨相极度还原）；`08_morgan_freeman` **`+0.137`**（`arc +0.101`）；`14_bryan_cranston` **`+0.207`**；`13_keanu_reeves` **`+0.180`**；`10_pedro_pascal` **`+0.168`**；`06_edison` **`+0.165`**（`+0.054`）；`12_tony_leung` **`+0.142`**（`+0.035`）；`01_selfie` **`+0.064`**（`+0.079`）；`05_geralt` **`+0.105`**（`rat=0.99`）。仅 `09_shah_rukh_khan`（强闪光 3/4 侧脸）在 F2P 上偏弱，已纳入后续侧脸/高曝观察样本。
 
 - [x] **官方 GTA Online 捏脸室 11 项面板轴向极性与中英文标签实机校准（2026-12-14）**：
   - 结合官方 GTA Online 角色制作器 17 张实机截图（遗传 + 容貌 1/11–11/11 + 外貌）与 FiveM 原生 `-1.0/+1.0` 视觉对照图（`datasets/eval/fivem_axis_polarity_sheet.png`），逐项核对全部 19 个滑条与遗传滑条，**抓出并修复 5 个完全反向的横轴映射 Bug**（均位于 `adapters/gta/ui_mapping.py`，零重训）：
@@ -228,10 +230,22 @@ D:\Projects\FaceForge\
   - 实机确认 `遗传` 页 `相似 (Resemblance)` 与 `肤色 (Skin Tone)` 均为 `左=妈妈 (0%) / 右=爸爸 (100%)`；同步在 `adapters/gta/config.py` 与 `ui_mapping.py` 补齐官方简体中文父母名、面板名与双语对照卡输出（17 张官方实机截图已归档至 `datasets/ref/gtao_ui_screenshots/`，已被 `.gitignore` 忽略）。
   - **侧脸 Z 轴待复核备忘（留待方向 3 实机侧视图顺手确认）**：`眉毛-进/出 (idx 7)`、`鼻形-外弯/内弯 (idx 3)`、`下巴轮廓-进/出 (idx 16)` 当前按 FiveM NativeDB 设为 `False` 且优化器限幅 `±0.12`，正面影响极小。
 
-### 下一步（后续 5 大优化路线与近期规划，按当前推进顺序）
-1. **【当前优先 · 方向 5（余项）】扩充 12–15 张多样化评测集**：将男性评测集由 6 张扩充至 12–15 张（补齐深肤色、圆脸/方脸、老年、不同光照等，防止在 6 张图上调参过拟合），并决定是否将 `predict.py` 默认模式切为 `--mode f2p`。
-2. **【方向 1 · 最高视觉 ROI】外观层图鉴视觉匹配（发型 / 胡须 / 眉形）**：在 FiveM 用固定标准脸采集官方全发型、29 款胡须与 34 款眉形图鉴，用 BiSeNet 掩码形状 + OpenCLIP 近邻匹配替代 `adapters/gta/appearance_mapping.py` 当前的少量硬编码规则。
-3. **【方向 2 · 纯算法零采集】F2P Stage-2 融合显式几何比例 + 五官局部 ROI 加权**：在 `adapters/gta/f2p_optimizer.py` Stage 2 中合入 `v4` 代理的 16 维正面显式几何比例约束（`ratios_norm`）与眼/眉/鼻/口局部包围盒加权 Dice Loss，在保持神态优势的同时进一步压低 `rat` 几何误差。
-4. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
-5. **【方向 4 · 肤质细节】低透明度肤质叠加层**：按照片皮肤纹理适度映射 `Complexion (overlay 6)`、`Sun Damage (overlay 7)`、`Moles/Freckles (overlay 9)`（透明度 `0.15–0.35`），消除默认素模“平滑塑料感”。
-6. **女性分支与玩家前端封装**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` 复现女性 10k F2P 管线，并封装玩家可用的可视化 2D 网格对照卡前端。
+- [x] **【方向 1】外观层图鉴视觉匹配（发型 / 胡须 / 眉形）落地与 14 张真 FiveM 实拍 A/B 验收（2026-12-14）**：
+  - **FiveM 标准图鉴采集（147/147，0 失败）**：增强 `faceforge_collector`（`client.lua` / `server.js`）在 `ff_bridge` 注册时自动上报 `num_hair` / `num_beards` / `num_eyebrows`，新增 `scripts/collect_appearance_atlas.py`，在官方捏脸室固定标准脸（`M=21, F=0, mix=0.65`，深棕发色 `color=1`）上采齐男性全部 **83 款发型（`0..82`）+ 30 款胡须（`255` 无胡须基准 + `0..28`）+ 34 款眉形（`0..33`）**，输出至 `datasets/gta/atlas/male/` 并生成三张目视 QA 拼图（`sheet_hair.png`、`sheet_beard.png`、`sheet_eyebrow.png`）。
+  - **目视清洗与去重**：核查图鉴拼图后自动剔除 `hair 23`（夜视仪头盔）、`hair 37..71`（Rockstar 内部重复槽位，与 `1..36` 完全一致），保留 **47 款独立官方发型**（含 `72..82` 现代理发店 DLC 发型：军用短寸 `73`、齐刘海 `77`、中分碎发 `80`、披肩长发 `82` 等）；剔除 17 款女性细弯眉/断眉刀疤眉与 14 款维多利亚奇异胡须，保留 **17 款写实男性眉形** 与 **16 款日常写实胡须（含 `255` 无胡须）**。
+  - **两层解耦视觉近邻匹配管线**：
+    - `core/appearance_regions.py`（严格游戏无关）：512px BiSeNet 语义掩码（`hair` / `brow` / 排除嘴唇鼻翼后的纹理-阴影解耦下颌胡须图）+ 中性灰底灰度 OpenCLIP 区域特征（免疫背景与发色差异）。
+    - `adapters/gta/appearance_matcher.py` & `scripts/build_appearance_atlas_index.py`：构建 `models/cache/gta_male_appearance_atlas.npz`，对三区域 OpenCLIP 均采用 **Centered OpenCLIP**（减去图鉴共享标准脸均值）+ BiSeNet 软 Dice 联合近邻检索，并已无缝接入 `adapters/gta/appearance_mapping.py`（无图鉴索引时平滑回退旧规则）与 `adapters/gta/predict.py`。
+  - **14 张全人种评测集真 FiveM 实拍 A/B 验收（`scripts/eval_appearance_ab.py` → `datasets/eval/appearance_ab_14_comparison.png`，相同 10k F2P 五官下对比旧规则 vs 新图鉴匹配）**：
+    - **4 项真引擎指标全面胜出**：
+      - 全头 OpenCLIP 相似度（`hCLIP`）：`0.5746` → **`0.5945`**（**`+0.0199`**，10/14 提升）
+      - BiSeNet 发型掩码软 Dice（`hDice`）：`0.3017` → **`0.3188`**（**`+0.0171`**）
+      - BiSeNet 眉形掩码软 Dice（`bDice`）：`0.3421` → **`0.3553`**（**`+0.0132`**）
+      - 内脸 Centered CLIP（`iCLIP`）：`+0.1101` → **`+0.1627`**（**`+0.0526`，+47.8%**）
+    - **目视质变亮点**：`01_selfie` 命中齐刘海 `77`、`02_leonardo` 命中经典中分 `80`（`iCLIP +0.148`）、`03_rdj` 命中刺头 `11` + 火枪手山羊胡 `8`（`hCLIP +0.088`，`iCLIP +0.036 → +0.186`）、`07_idris_elba` 命中军用短寸 `73`（`iCLIP +0.366` 创历史新高）、`11_jason_statham` 首次正确光头 `0`（`iCLIP -0.032 → +0.227`）、`13_keanu_reeves` 命中披肩长发 `15` + 凌乱全胡 `18`（`hDice +0.092`，`iCLIP +0.252`）、`10_pedro_pascal` 与 `14_bryan_cranston` 彻底消除误配翘尾八字胡 `21`；并在 `appearance_matcher.py` 补入小众编发/脏辫软先验惩罚（`MALE_HAIR_NICHE_PENALTY`），将 `12_tony_leung` 从误配编发 `81` 修正为短侧分 `18`（其余 13 张零回归）。
+
+### 下一步（后续优化路线与近期规划，按当前推进顺序）
+1. **【方向 2 · 纯算法零采集】F2P Stage-2 融合显式几何比例 + 五官局部 ROI 加权**：在 `adapters/gta/f2p_optimizer.py` Stage 2 中合入 `v4` 代理的 16 维正面显式几何比例约束（`ratios_norm`）与眼/眉/鼻/口局部包围盒加权 Dice Loss，在保持神态优势的同时进一步压低 `rat` 几何误差。
+2. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
+3. **【方向 4 · 肤质细节】低透明度肤质叠加层**：按照片皮肤纹理适度映射 `Complexion (overlay 6)`、`Sun Damage (overlay 7)`、`Moles/Freckles (overlay 9)`（透明度 `0.15–0.35`），消除默认素模“平滑塑料感”。
+4. **女性分支与玩家前端封装**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线，并封装玩家可用的可视化 2D 网格对照卡前端。

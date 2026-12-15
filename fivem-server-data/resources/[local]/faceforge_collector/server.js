@@ -218,18 +218,37 @@ function removeFileSafe(filePath) {
   } catch (_) {}
 }
 
-onNet('faceforge:bridgeRegister', (gender) => {
+onNet('faceforge:bridgeRegister', (payload) => {
   const src = global.source;
   ensureDir(BRIDGE_DIR);
+  const meta =
+    payload && typeof payload === 'object'
+      ? payload
+      : { gender: typeof payload === 'string' ? payload : 'male' };
+  const gender = meta.gender || 'male';
   bridgeClientSrc = src;
   bridgeBusy = false;
   lastBridgeBatchId = null;
   removeFileSafe(BRIDGE_REQ_PATH);
   writeAtomic(
     BRIDGE_READY_PATH,
-    JSON.stringify({ ready: true, src, gender: gender || 'male', timestamp: new Date().toISOString() }, null, 2),
+    JSON.stringify(
+      {
+        ready: true,
+        src,
+        gender,
+        num_hair: meta.num_hair || null,
+        num_beards: meta.num_beards || null,
+        num_eyebrows: meta.num_eyebrows || null,
+        timestamp: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
   );
-  console.log(`[FaceForge] Bridge registered by client ${src} (gender=${gender || 'male'}). Listening at ${BRIDGE_DIR}`);
+  console.log(
+    `[FaceForge] Bridge registered by client ${src} (gender=${gender}, hair=${meta.num_hair || '?'}, beards=${meta.num_beards || '?'}, brows=${meta.num_eyebrows || '?'}). Listening at ${BRIDGE_DIR}`,
+  );
 });
 
 onNet('faceforge:bridgeUnregister', () => {

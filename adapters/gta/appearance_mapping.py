@@ -6,7 +6,26 @@ hairstyle drawables live strictly here so core/ remains 100% game-agnostic.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Optional
+
 from core.appearance import FaceAppearance
+
+if TYPE_CHECKING:
+    from adapters.gta.appearance_matcher import GTAAppearanceMatcher
+    from core.appearance_regions import AppearanceRegionSignature
+
+_MATCHER_CACHE: dict[str, Optional["GTAAppearanceMatcher"]] = {}
+
+
+def _get_default_matcher(gender: str) -> Optional["GTAAppearanceMatcher"]:
+    if gender not in _MATCHER_CACHE:
+        from adapters.gta.appearance_matcher import GTAAppearanceMatcher
+
+        try:
+            _MATCHER_CACHE[gender] = GTAAppearanceMatcher(gender=gender)
+        except FileNotFoundError:
+            _MATCHER_CACHE[gender] = None
+    return _MATCHER_CACHE[gender]
 
 # Standard GTA V SetPedEyeColor IDs (natural human colors 0..8)
 _EYE_COLOR_MAP: dict[str, tuple[int, str]] = {
@@ -50,33 +69,79 @@ _AGEING_STYLES: tuple[tuple[float, int, str], ...] = (
 )
 
 
-def map_appearance_to_gta(appearance: FaceAppearance, gender: str = "male") -> dict:
-    """Map game-agnostic FaceAppearance attributes to GTA Online / FiveM overlay & hair IDs."""
+def map_appearance_to_gta(
+    appearance: FaceAppearance,
+    gender: str = "male",
+    region_sig: Optional["AppearanceRegionSignature"] = None,
+    matcher: Optional["GTAAppearanceMatcher"] = None,
+    use_visual_atlas: bool = True,
+) -> dict:
+    """Map game-agnostic FaceAppearance (+ optional regional signatures) to GTA Online / FiveM IDs.
+
+    When `region_sig` is supplied and the GTA appearance atlas index exists
+    (`models/cache/gta_{gender}_appearance_atlas.npz`), hair drawable, facial hair overlay,
+    and eyebrow overlay are matched visually via BiSeNet + OpenCLIP nearest-neighbor search.
+    Otherwise gracefully falls back to the legacy rule-based mapping.
+    """
     eye_id, eye_name = _EYE_COLOR_MAP.get(appearance.eye_color_category, (5, "Dark Brown"))
     hair_color_id, hair_color_name = _HAIR_COLOR_MAP.get(appearance.hair_color_category, (1, "Dark Brown"))
     brow_color_id, brow_color_name = _HAIR_COLOR_MAP.get(appearance.eyebrow_color_category, (hair_color_id, hair_color_name))
     beard_color_id, beard_color_name = _HAIR_COLOR_MAP.get(appearance.facial_hair_color_category, (hair_color_id, hair_color_name))
 
-    # Eyebrows (overlayId = 2): pick natural thickness from eyebrow_contrast
-    # Note: style 12 in GTA V has a shaved notch scar; stick to clean natural styles (0/10/1)
-    if appearance.eyebrow_contrast >= 0.42:
-        brow_style, brow_name, brow_opacity = 0, "Balanced / Thick", 1.0
-    elif appearance.eyebrow_contrast >= 0.28:
-        brow_style, brow_name, brow_opacity = 10, "Natural / Regular", 0.90
-    else:
-        brow_style, brow_name, brow_opacity = 1, "Light / Fashion", 0.75
+    active_matcher = matcher if matcher is not None else (_get_default_matcher(gender) if use_visual_atlas else None)
+    used_visual_atlas = False
+    atlas_scores: dict[str, float] = {}
 
-    # Facial hair (overlayId = 1, male only)
-    if gender == "male":
-        fh_style_id, fh_name, fh_opacity = _MALE_FACIAL_HAIR_MAP.get(
-            appearance.facial_hair_style, (255, "Clean Shaven", 0.0)
-        )
-        # Scale opacity slightly with detected strength
-        if fh_style_id != 255:
-            strength = max(appearance.mustache_score, appearance.chin_beard_score, appearance.jaw_beard_score)
-            fh_opacity = round(float(max(0.55, min(1.0, strength * 1.4))), 2)
+    if use_visual_atlas and region_sig is not None and active_matcher is not None:
+        used_visual_atlas = True
+        hair_m = active_matcher.match_hair(region_sig)
+        hair_drawable = int(hair_m["drawable"])
+        hair_style_name = str(hair_m["name"])
+        atlas_scores["hair"] = float(hair_m["score"])
+
+        beard_m = active_matcher.match_beard(region_sig, appearance=appearance)
+        fh_style_id = int(beard_m["style"])
+        fh_name = str(beard_m["name"])
+        fh_opacity = float(beard_m["opacity"])
+        atlas_scores["beard"] = float(beard_m["score"])
+
+        brow_m = active_matcher.match_eyebrow(region_sig, appearance=appearance)
+        brow_style = int(brow_m["style"])
+        brow_name = str(brow_m["name"])
+        brow_opacity = float(brow_m["opacity"])
+        atlas_scores["eyebrow"] = float(brow_m["score"])
     else:
-        fh_style_id, fh_name, fh_opacity = 255, "None", 0.0
+        # Legacy rule-based fallback
+        # Eyebrows (overlayId = 2): pick natural thickness from eyebrow_contrast
+        # Note: style 12 in GTA V has a shaved notch scar; stick to clean natural styles (0/10/1)
+        if appearance.eyebrow_contrast >= 0.42:
+            brow_style, brow_name, brow_opacity = 0, "Balanced / Thick", 1.0
+        elif appearance.eyebrow_contrast >= 0.28:
+            brow_style, brow_name, brow_opacity = 10, "Natural / Regular", 0.90
+        else:
+            brow_style, brow_name, brow_opacity = 1, "Light / Fashion", 0.75
+
+        # Facial hair (overlayId = 1, male only)
+        if gender == "male":
+            fh_style_id, fh_name, fh_opacity = _MALE_FACIAL_HAIR_MAP.get(
+                appearance.facial_hair_style, (255, "Clean Shaven", 0.0)
+            )
+            if fh_style_id != 255:
+                strength = max(appearance.mustache_score, appearance.chin_beard_score, appearance.jaw_beard_score)
+                fh_opacity = round(float(max(0.55, min(1.0, strength * 1.4))), 2)
+        else:
+            fh_style_id, fh_name, fh_opacity = 255, "None", 0.0
+
+        # Hair style recommendation (safe base-game mp_m_freemode_01 / mp_f_freemode_01 drawables)
+        if gender == "male":
+            if appearance.hair_color_category in ("white", "grey") and appearance.facial_hair_style == "full_beard":
+                hair_drawable, hair_style_name = 11, "Slicked Back / Swept"
+            elif appearance.has_bangs:
+                hair_drawable, hair_style_name = 12, "Short Messy / Bangs"
+            else:
+                hair_drawable, hair_style_name = 4, "Side Part / Classic Short"
+        else:
+            hair_drawable, hair_style_name = (2, "Layered Bob") if appearance.has_bangs else (4, "Ponytail / Classic")
 
     # Ageing (overlayId = 3)
     age_id, age_name, age_opacity = 255, "None", 0.0
@@ -86,17 +151,6 @@ def map_appearance_to_gta(appearance: FaceAppearance, gender: str = "male") -> d
             break
     if age_id != 255:
         age_opacity = round(float(max(0.25, min(0.85, (appearance.ageing_score - 0.20) * 1.1))), 2)
-
-    # Hair style recommendation (safe base-game mp_m_freemode_01 / mp_f_freemode_01 drawables)
-    if gender == "male":
-        if appearance.hair_color_category in ("white", "grey") and appearance.facial_hair_style == "full_beard":
-            hair_drawable, hair_style_name = 11, "Slicked Back / Swept"
-        elif appearance.has_bangs:
-            hair_drawable, hair_style_name = 12, "Short Messy / Bangs"
-        else:
-            hair_drawable, hair_style_name = 4, "Side Part / Classic Short"
-    else:
-        hair_drawable, hair_style_name = (2, "Layered Bob") if appearance.has_bangs else (4, "Ponytail / Classic")
 
     return {
         "eye_color": eye_id,
@@ -128,6 +182,8 @@ def map_appearance_to_gta(appearance: FaceAppearance, gender: str = "male") -> d
             "color_name": hair_color_name,
         },
         "detected_attributes": {
+            "matching_mode": "atlas_visual" if used_visual_atlas else "rule_fallback",
+            "atlas_scores": atlas_scores,
             "skin_tone_tier": appearance.skin_tone_tier,
             "relative_skin_lightness": appearance.relative_skin_lightness,
             "facial_hair_style": appearance.facial_hair_style,

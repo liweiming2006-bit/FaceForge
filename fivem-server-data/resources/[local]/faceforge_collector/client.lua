@@ -769,9 +769,18 @@ RegisterCommand('ff_bridge', function(_, args)
         if not setupStudio(gender) then
             return
         end
+        local ped = PlayerPedId()
+        local meta = {
+            gender = gender,
+            num_hair = GetNumberOfPedDrawableVariations(ped, 2),
+            num_beards = GetNumHeadOverlayValues(1),
+            num_eyebrows = GetNumHeadOverlayValues(2),
+        }
         isBridgeActive = true
-        TriggerServerEvent('faceforge:bridgeRegister', gender)
-        log(('Bridge ACTIVE (gender=%s). Close F8 and run Python optimization scripts; use /ff_stop to exit.'):format(gender))
+        TriggerServerEvent('faceforge:bridgeRegister', meta)
+        log(('Bridge ACTIVE (gender=%s, hair=%d, beards=%d, brows=%d). Close F8 and run Python scripts; use /ff_stop to exit.'):format(
+            gender, meta.num_hair, meta.num_beards, meta.num_eyebrows
+        ))
     end)
 end, false)
 

@@ -15,10 +15,11 @@ description: >-
 ## 1. 固定评测集目录
 
 - 评测集统一放在 `datasets/eval/{gender}/`（已由 `.gitignore` 排除，不入库）。
-- 当前男性基准（`datasets/eval/male/`，至少覆盖 4 类域/难例）：
-  - 东亚正脸与日常自拍：`01_selfie.jpg`（戴眼镜/刘海）、`06_edison.jpg`（标准东亚无遮挡正脸）
-  - 欧美强光/闪光灯：`02_leonardo.jpg`（高曝偏白）
-  - 欧美胡须/熟龄：`03_rdj.jpg`（胡须）、`04_al_pacino.jpg`（熟龄神态）
+- 当前男性基准（`datasets/eval/male/`，共 **14 张**，覆盖全人种、多年龄段与难例）：
+  - 东亚正脸与日常自拍：`01_selfie.jpg`（戴眼镜/刘海）、`06_edison.jpg`（东亚青年正脸）、`12_tony_leung.jpg`（熟龄东亚）
+  - 欧美强光/闪光灯与不同年龄：`02_leonardo.jpg`（高曝偏白）、`14_bryan_cranston.jpg`（老年白人）
+  - 欧美胡须/光头/长发/熟龄：`03_rdj.jpg`（山羊胡）、`04_al_pacino.jpg`（熟龄神态）、`11_jason_statham.jpg`（光头胡茬）、`13_keanu_reeves.jpg`（长发络腮胡）
+  - 黑人/南亚/拉丁：`07_idris_elba.jpg`（黑人短寸）、`08_morgan_freeman.jpg`（老年黑人）、`09_shah_rukh_khan.jpg`（南亚强光侧脸观察项）、`10_pedro_pascal.jpg`（拉丁戴镜）
   - 3D 跨引擎参照：`05_geralt.jpg`（银白发、浓胡须、3D 建模域）
 - 新增评测样本时仅追加编号文件，不覆盖旧图，以保证跨版本 A/B 连续可比。
 
@@ -33,8 +34,11 @@ description: >-
    看到 `[FaceForge] Bridge ACTIVE` 后**关闭 F8 控制台**（防止遮挡截图）。
 2. 在项目根目录运行批量对照脚本（实拍全部样本并生成并排拼图）：
    ```powershell
-   # v5 F2P (10k Imitator + BiSeNet + CLIP) vs v4.1 对照（当前主力标尺）
-   .venv\Scripts\python.exe scripts\eval_f2p_vs_v4.py --parse-weight 0.5 --out datasets/eval/f2p_10k_vs_v4_comparison.png
+   # v5 F2P (10k Imitator + BiSeNet + CLIP) vs v4.1 对照（五官主力标尺）
+   .venv\Scripts\python.exe scripts\eval_f2p_vs_v4.py --parse-weight 0.5 --out datasets/eval/f2p_14_comparison.png
+
+   # 外观层图鉴视觉匹配 vs 旧硬编码规则 A/B 对照（固定相同 10k F2P 五官）
+   .venv\Scripts\python.exe scripts\eval_appearance_ab.py --out datasets/eval/appearance_ab_14_comparison.png
 
    # v4.1 vs v3 历史回归对照
    .venv\Scripts\python.exe scripts\eval_v4_vs_v3.py

@@ -35,7 +35,7 @@ def predict_photo(
     checkpoint_path: Path | str,
     domain_shift_npz: Optional[Path | str] = None,
     use_gpu: bool = True,
-    mode: str = "optimize",
+    mode: str = "f2p",
     with_appearance: bool = True,
     use_flip_tta: bool = True,
 ) -> dict:
@@ -62,8 +62,10 @@ def predict_photo(
     appearance = extract_face_appearance(rgb, feats.landmarks_3d)
 
     surrogate_path = ckpt_path.parent / "surrogate.pt"
-    v4_clip_path = Path(__file__).resolve().parent.parent.parent / "models" / f"gta_v4_{gender}_clip_surrogate.pt"
-    if mode == "f2p":
+    models_root = Path(__file__).resolve().parent.parent.parent / "models"
+    v4_clip_path = models_root / f"gta_v4_{gender}_clip_surrogate.pt"
+    f2p_imitator_path = models_root / f"gta_f2p_{gender}_imitator.pt"
+    if mode == "f2p" and f2p_imitator_path.exists() and v4_clip_path.exists():
         from adapters.gta.f2p_optimizer import F2POptimizer
 
         clip_ext = FaceCLIPExtractor(use_gpu=use_gpu)
@@ -81,7 +83,7 @@ def predict_photo(
             target_ratios=ratios,
         )
         result["det_score"] = round(float(feats.det_score), 4)
-    elif mode == "optimize" and (v4_clip_path.exists() or surrogate_path.exists()):
+    elif mode in ("optimize", "f2p") and (v4_clip_path.exists() or surrogate_path.exists()):
         target_clip = None
         if v4_clip_path.exists():
             clip_ext = FaceCLIPExtractor(use_gpu=use_gpu)
@@ -147,7 +149,14 @@ def predict_photo(
         }
 
     if with_appearance:
-        result["appearance"] = map_appearance_to_gta(appearance, gender=gender)
+        atlas_idx_path = models_root / "cache" / f"gta_{gender}_appearance_atlas.npz"
+        region_sig = None
+        if atlas_idx_path.exists():
+            from core.appearance_regions import AppearanceRegionExtractor
+
+            reg_ext = AppearanceRegionExtractor(use_gpu=use_gpu)
+            region_sig = reg_ext.extract(rgb, feats.landmarks_3d)
+        result["appearance"] = map_appearance_to_gta(appearance, gender=gender, region_sig=region_sig)
 
     return result
 
@@ -166,7 +175,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Predict GTA face & appearance parameters from a photo.")
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--mode", choices=["optimize", "f2p", "mlp"], default="optimize")
+    parser.add_argument("--mode", choices=["f2p", "optimize", "mlp"], default="f2p")
     parser.add_argument("--no-appearance", action="store_true", help="Omit recommended hair/beard/eyebrow/eye/ageing")
     parser.add_argument("--no-flip-tta", action="store_true", help="Disable Horizontal Flip TTA")
     parser.add_argument("--domain-shift", type=Path, default=None, help="Optional .npz with mu_real & mu_game (mlp mode)")
