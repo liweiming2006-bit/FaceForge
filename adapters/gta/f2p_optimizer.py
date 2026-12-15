@@ -107,7 +107,8 @@ def _screen_diverse_parents(
         cc = F.cosine_similarity(out["clip_centered"], t_clip, dim=-1)
         ac = F.cosine_similarity(out["arcface"], t_arc, dim=-1)
         pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
-        loss = 1.8 * (1.0 - cc) + 0.25 * (1.0 - ac) + 3.0 * (pred_l - target_l_t) ** 2
+        mix_coh = 0.35 * (sk - sm) ** 2
+        loss = 1.8 * (1.0 - cc) + 0.25 * (1.0 - ac) + 3.0 * (pred_l - target_l_t) ** 2 + mix_coh
         loss.sum().backward()
         opt.step()
 
@@ -118,7 +119,8 @@ def _screen_diverse_parents(
         cc = F.cosine_similarity(out["clip_centered"], t_clip, dim=-1)
         ac = F.cosine_similarity(out["arcface"], t_arc, dim=-1)
         pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
-        score = 1.8 * cc + 0.25 * ac - 3.0 * (pred_l - target_l_t) ** 2
+        mix_coh = 0.35 * (sk - sm) ** 2
+        score = 1.8 * cc + 0.25 * ac - 3.0 * (pred_l - target_l_t) ** 2 - mix_coh
         order = torch.argsort(score, descending=True).cpu().tolist()
 
     selected: list[tuple[int, int, float, float]] = []
@@ -182,7 +184,7 @@ class F2POptimizer:
         steps: int = 80,
         lr: float = 0.05,
         clip_weight: float = 1.8,
-        parse_weight: float = 1.0,
+        parse_weight: float = 0.5,
     ) -> dict:
         """Optimize GTA params via differentiable Imitator + BiSeNet + Centered OpenCLIP."""
         target_l = _target_gta_lightness(appearance)
@@ -197,7 +199,7 @@ class F2POptimizer:
             gender=self.gender,
             device=self.device,
             top_k=top_k,
-            max_per_father=2,
+            max_per_father=1,
         )
 
         # Target 256x256 aligned crop & BiSeNet parsing reference (with Flip-TTA averaged probs)
@@ -269,9 +271,10 @@ class F2POptimizer:
 
             pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
             skin_loss = 3.0 * (pred_l - target_l_t) ** 2
+            mix_coh = 0.35 * (sk - sm) ** 2
             feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
 
-            loss = clip_weight * (1.0 - clip_cos) + parse_weight * parse_loss + skin_loss + feat_reg
+            loss = clip_weight * (1.0 - clip_cos) + parse_weight * parse_loss + skin_loss + mix_coh + feat_reg
             loss.sum().backward()
             opt.step()
 
@@ -289,8 +292,9 @@ class F2POptimizer:
 
             pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
             skin_loss = 3.0 * (pred_l - target_l_t) ** 2
+            mix_coh = 0.35 * (sk - sm) ** 2
             feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
-            total_score = clip_weight * clip_cos - parse_weight * parse_loss - skin_loss - feat_reg
+            total_score = clip_weight * clip_cos - parse_weight * parse_loss - skin_loss - mix_coh - feat_reg
 
             best_i = int(torch.argmax(total_score).item())
             best_mid, best_fid, _, _ = shortlist[best_i]

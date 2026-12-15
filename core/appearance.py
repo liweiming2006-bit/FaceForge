@@ -244,7 +244,9 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
 
     # White reference: sample strictly inside interior face skin (inner cheeks + nose bridge,
     # immune to silver/white hair, bright backgrounds, and beard) combined with eye-contour sclera.
-    # Floor of 0.65 prevents dark skin from being over-brightened while allowing low-key pale lighting.
+    # Anchor to a standard camera exposure prior (0.80) so flat/glossy lighting never divides
+    # skin by itself to saturate rel_skin_l, while relaxing to 0.65 only for genuine low-key
+    # cool/pale lighting (low b* chroma + dim sclera, e.g. moody 3D portraits).
     eye_px = np.concatenate(
         [
             _sample_points_patches(work_lab, pts, _LEFT_EYE_CONTOUR, max(2, r_small // 2)),
@@ -255,7 +257,8 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
     sclera_l = float(np.percentile(eye_px[:, 0], 95)) if len(eye_px) > 5 else 0.78
     inner_skin_px = _sample_points_patches(work_lab, pts, _INNER_SKIN_HIGHLIGHT, max(2, r_small // 2))
     face_hi_l = float(np.percentile(inner_skin_px[:, 0], 92)) if len(inner_skin_px) > 5 else 0.78
-    white_ref = max(0.65, min(0.96, max(sclera_l, 0.96 * face_hi_l)))
+    base_floor = 0.65 if (cheek_lab[2] < 0.08 and sclera_l < 0.58) else 0.80
+    white_ref = max(base_floor, min(0.96, max(sclera_l, 0.95 * face_hi_l)))
     rel_skin_l = float(np.clip(cheek_lab[0] / white_ref, 0.25, 0.98))
 
     # Map relative lightness + absolute guard into universal skin tier

@@ -203,10 +203,11 @@ def _optimize_cross_domain_v4(
 
         pred_l = (1.0 - skin_mix) * m_l_t + skin_mix * f_l_t
         skin_loss = 3.0 * (pred_l - target_l_t) ** 2
+        mix_coh = 0.35 * (skin_mix - shape_mix) ** 2
         feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
 
         # Primary cross-domain objective: Centered CLIP + frontal geometry ratios + mild ArcFace + skin
-        loss = (1.0 - clip_cos) * 1.8 + 0.30 * rat_err + 0.25 * (1.0 - arc_cos) + skin_loss + feat_reg
+        loss = (1.0 - clip_cos) * 1.8 + 0.30 * rat_err + 0.25 * (1.0 - arc_cos) + skin_loss + mix_coh + feat_reg
         loss.sum().backward()
         opt.step()
 
@@ -226,9 +227,10 @@ def _optimize_cross_domain_v4(
             rat_err = torch.zeros(n_cand, device=device)
         pred_l = (1.0 - skin_mix) * m_l_t + skin_mix * f_l_t
         skin_loss = 3.0 * (pred_l - target_l_t) ** 2
+        mix_coh = 0.35 * (skin_mix - shape_mix) ** 2
         feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
 
-        total_score = 1.8 * clip_cos + 0.25 * arc_cos - 0.30 * rat_err - skin_loss - feat_reg
+        total_score = 1.8 * clip_cos + 0.25 * arc_cos - 0.30 * rat_err - skin_loss - mix_coh - feat_reg
         best_i = int(torch.argmax(total_score).item())
         best_mid, best_fid = cand_pairs[best_i]
 
