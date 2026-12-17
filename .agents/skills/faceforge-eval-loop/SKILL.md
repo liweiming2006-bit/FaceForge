@@ -34,7 +34,10 @@ description: >-
    看到 `[FaceForge] Bridge ACTIVE` 后**关闭 F8 控制台**（防止遮挡截图）。
 2. 在项目根目录运行批量对照脚本（实拍全部样本并生成并排拼图）：
    ```powershell
-   # v5 F2P (10k Imitator + BiSeNet + CLIP) vs v4.1 对照（五官主力标尺）
+   # v5.1 F2P (10k Imitator + BiSeNet ROI + 16d Ratios + bf16) vs v5.0 F2P A/B 对照（固定同款新外观图鉴）
+   .venv\Scripts\python.exe -u scripts\eval_f2p_v51_ab.py --out datasets/eval/f2p_v51_ab_14_comparison.png
+
+   # v5 F2P vs v4.1 对照（跨架构主力标尺）
    .venv\Scripts\python.exe scripts\eval_f2p_vs_v4.py --parse-weight 0.5 --out datasets/eval/f2p_14_comparison.png
 
    # 外观层图鉴视觉匹配 vs 旧硬编码规则 A/B 对照（固定相同 10k F2P 五官）
@@ -43,8 +46,8 @@ description: >-
    # v4.1 vs v3 历史回归对照
    .venv\Scripts\python.exe scripts\eval_v4_vs_v3.py
    ```
-   - 离线快速初筛（不连 FiveM，仅查父母/肤色/参数分布）：加 `--offline`。
-3. 必须使用 `read_file` 打开生成的拼图（`datasets/eval/f2p_10k_vs_v4_comparison.png` 或 `v4_vs_v3_comparison.png`）进行**目视验收**（重点排查 F8 控制台未关闭遮挡或角色偶发眨眼帧），不可仅凭终端数字下结论。
+   - 离线快速初筛（不连 FiveM，仅查父母/肤色/参数分布/ROI 遮挡门控）：加 `--offline`（`eval_f2p_v51_ab.py` 另支持 `--offline --sweep` 权重扫描）。
+3. 必须使用 `read_file` 打开生成的拼图（如 `datasets/eval/f2p_v51_ab_14_comparison.png`、`f2p_14_comparison.png` 或 `v4_vs_v3_comparison.png`；14 行大图建议拆分为上下两半高清查看）进行**目视验收**（重点排查 F8 控制台未关闭遮挡或角色偶发眨眼帧），不可仅凭终端数字下结论。
 
 ### 2.2 单张推理与游戏内 360° 预览
 ```powershell
@@ -67,8 +70,9 @@ description: >-
 1. **真实 Centered CLIP 相似度（主指标，跨画风人种/骨相核心）**
    - 计算方式：对渲染图紧裁切内脸提 `ViT-B-16` CLIP 向量，减去 GTA 棚拍共享均值 $\mu_{\text{game}}$ 后 L2 归一化，与目标图紧裁切 CLIP 算余弦。
    - 同时对比 `surrogate_clip_cos` 与 `real_render_clip_cos`，监控**代理虚高（Surrogate Hacking）**落差。
-2. **正面几何比例误差（`ratio_err`）**
-   - 基于 MediaPipe 18 维显式比例的正面有效子集（剔除 Z 轴鼻突与易受发际线影响的整脸高），检查五官比例是否跑偏或打满畸变。
+2. **正面几何比例误差（`ratio_err`）与 BiSeNet 解析误差（`ParseLoss` / `ROI-Parse`）**
+   - `ratio_err` 基于各向同性（`H/W` 校正）MediaPipe 18 维显式比例的 16 维正面有效子集（剔除 Z 轴鼻突 `idx=2` 与易受发际线影响的整脸高 `idx=17`），加载旧 10k 代理时需经 `_load_isotropic_ratio_stats` 自动换算；检查五官比例是否跑偏或打满畸变。
+   - `ParseLoss`（`roi_weight=0.0` 原口径）与 `ROI-Parse`（眼/眉/鼻/口局部遮挡门控包围盒损失）联合检验五官轮廓贴合度。
 3. **真实 ArcFace 相似度（辅助指标，仅作欧美/3D 参考）**
    - **已知规律**：纯 ArcFace 跨 Real→GTA 画风在东亚脸上几乎失明甚至负相关（`06_edison` 最像东亚方案 `M=35,F=7` 原照 ArcFace 为 `-0.036`，欧美大叔反为 `+0.035`）；**严禁单独以 ArcFace 淘汰东亚脸方案**。
 4. **拼图目视验收（一票否决）**
@@ -84,7 +88,8 @@ description: >-
 - [ ] **白参考过暗导致 `rel_L` 饱和 `1.000`**：不得把正常暖肤色（如 `06_edison`）全挤进 `very_fair` 从而过滤掉东亚/暖肤父母。
 - [ ] **性别/血统塌缩**：男性样本 `shape_mix` 不得塌向母亲（`< 0.40`）带出女式眼影；女性反之。
 - [ ] **五官极端畸变与歪鼻抖动**：`chin_low(15)` 不得集体打满 `-0.85 ~ -0.90`；正面 Flip-TTA 下 `nose_twist(5)` 必须收束在极小范围（`|v| <= 0.12`）。
-- [ ] **刘海/镜框污染与自然眨眼帧**：皮肤采样必须坚持双颊去极值中位数；真引擎评测/优化需警惕 FiveM 偶发眨眼帧骗分。
+- [ ] **刘海/镜框污染与自然眨眼帧**：皮肤采样必须坚持双颊去极值中位数；局部 ROI 解析损失需对眼镜/刘海自动降权（`vis_weight` + `overall_vis`）；真引擎评测/优化需警惕 FiveM 偶发眨眼帧骗分（各向同性睁眼度 `< 0.065` 告警）。
+- [ ] **纵横比与数值稳定性防线**：`compute_canonical_geometry` 必须带 `image_shape=(H, W)` 各向同性校正，禁止 `--incremental` 往旧非各向同性 `.npz` 混写新特征；F2P CUDA 优化坚持 `bfloat16`（不支持则 FP32）与终选 `torch.isfinite` 校验，杜绝 NaN 静默胜出。
 - [ ] **外观层出戏项**：浓眉禁止使用带右眉刀疤的 `style=12`（使用 `0/10/1`）；年轻白皙脸不得误检银白胡茬或过度 `ageing` 皱纹。
 
 ## 5. 架构与记录红线

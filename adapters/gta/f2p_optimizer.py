@@ -35,13 +35,14 @@ from adapters.gta.optimizer import (
     _FRONTAL_RATIO_MASK,
     _WEAK_FEATURE_INDICES,
     _l2_norm,
+    _load_isotropic_ratio_stats,
     _load_parent_profiles,
     _target_gta_lightness,
 )
 from adapters.gta.train_clip_surrogate import GTACrossDomainSurrogate
 from core.appearance import FaceAppearance
 from core.clip_extractor import FaceCLIPExtractor, crop_aligned_face_tight
-from core.face_parsing import FaceParsingModel
+from core.face_parsing import ORGAN_ROI_SPECS, FaceParsingModel
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -58,15 +59,20 @@ def _screen_diverse_parents(
     device: torch.device,
     top_k: int = 12,
     max_per_father: int = 2,
+    v4_surrogate: Optional[GTACrossDomainSurrogate] = None,
+    stage1_ratio_weight: float = 0.0,
 ) -> list[tuple[int, int, float, float]]:
     """Fast screening across all skin-feasible pairs among 528 -> diverse Top-K (m, f, sm, sk)."""
-    model = GTACrossDomainSurrogate(
-        hidden_dim=int(clip_surrogate_ckpt.get("hidden_dim", 512)), dropout=0.0
-    ).to(device)
-    model.load_state_dict(clip_surrogate_ckpt["state_dict"])
-    model.eval()
-    for p in model.parameters():
-        p.requires_grad_(False)
+    if v4_surrogate is not None:
+        model = v4_surrogate
+    else:
+        model = GTACrossDomainSurrogate(
+            hidden_dim=int(clip_surrogate_ckpt.get("hidden_dim", 512)), dropout=0.0
+        ).to(device)
+        model.load_state_dict(clip_surrogate_ckpt["state_dict"])
+        model.eval()
+        for p in model.parameters():
+            p.requires_grad_(False)
 
     margin = 0.045
     cand_pairs = [
@@ -93,6 +99,14 @@ def _screen_diverse_parents(
     t_clip = torch.from_numpy(_l2_norm(target_clip.astype(np.float32))).to(device).unsqueeze(0).expand(n_cand, -1)
     t_arc = torch.from_numpy(_l2_norm(target_arcface.astype(np.float32))).to(device).unsqueeze(0).expand(n_cand, -1)
 
+    t_rat: Optional[torch.Tensor] = None
+    ratio_mask: Optional[torch.Tensor] = None
+    if target_ratios is not None and stage1_ratio_weight > 0.0:
+        r_mean, r_std = _load_isotropic_ratio_stats(clip_surrogate_ckpt)
+        tr_norm = np.clip((target_ratios.astype(np.float32) - r_mean) / r_std, -2.2, 2.2)
+        t_rat = torch.from_numpy(tr_norm).to(device).unsqueeze(0).expand(n_cand, -1)
+        ratio_mask = torch.tensor(_FRONTAL_RATIO_MASK, device=device, dtype=torch.float32).unsqueeze(0)
+
     shape_min, shape_max = (0.45, 0.96) if gender == "male" else (0.04, 0.55)
     raw_shape = torch.zeros(n_cand, device=device, requires_grad=True)
     raw_skin = torch.zeros(n_cand, device=device, requires_grad=True)
@@ -109,6 +123,11 @@ def _screen_diverse_parents(
         pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
         mix_coh = 0.35 * (sk - sm) ** 2
         loss = 1.8 * (1.0 - cc) + 0.25 * (1.0 - ac) + 3.0 * (pred_l - target_l_t) ** 2 + mix_coh
+        if t_rat is not None and ratio_mask is not None:
+            rat_err = (
+                F.smooth_l1_loss(out["ratios_norm"], t_rat, reduction="none", beta=0.5) * ratio_mask
+            ).sum(dim=-1) / ratio_mask.sum()
+            loss = loss + stage1_ratio_weight * rat_err
         loss.sum().backward()
         opt.step()
 
@@ -121,6 +140,11 @@ def _screen_diverse_parents(
         pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
         mix_coh = 0.35 * (sk - sm) ** 2
         score = 1.8 * cc + 0.25 * ac - 3.0 * (pred_l - target_l_t) ** 2 - mix_coh
+        if t_rat is not None and ratio_mask is not None:
+            rat_err = (
+                F.smooth_l1_loss(out["ratios_norm"], t_rat, reduction="none", beta=0.5) * ratio_mask
+            ).sum(dim=-1) / ratio_mask.sum()
+            score = score - stage1_ratio_weight * rat_err
         order = torch.argsort(score, descending=True).cpu().tolist()
 
     selected: list[tuple[int, int, float, float]] = []
@@ -165,7 +189,17 @@ class F2POptimizer:
             p.requires_grad_(False)
 
         self.v4_ckpt = torch.load(v4_path, map_location="cpu", weights_only=False)
+        self.v4_surrogate = GTACrossDomainSurrogate(
+            hidden_dim=int(self.v4_ckpt.get("hidden_dim", 512)), dropout=0.0
+        ).to(self.device)
+        self.v4_surrogate.load_state_dict(self.v4_ckpt["state_dict"])
+        self.v4_surrogate.eval()
+        for p in self.v4_surrogate.parameters():
+            p.requires_grad_(False)
+
         self.clip_mean = torch.from_numpy(self.v4_ckpt["clip_mean"].astype(np.float32)).to(self.device).unsqueeze(0)
+        self.ratio_mean, self.ratio_std = _load_isotropic_ratio_stats(self.v4_ckpt)
+        self.ratio_mask = torch.tensor(_FRONTAL_RATIO_MASK, device=self.device, dtype=torch.float32).unsqueeze(0)
 
         _, self.f_l, _, self.m_l = _load_parent_profiles(par_path)
 
@@ -184,9 +218,13 @@ class F2POptimizer:
         steps: int = 80,
         lr: float = 0.05,
         clip_weight: float = 1.8,
-        parse_weight: float = 0.5,
+        parse_weight: float = 0.35,
+        roi_weight: float = 0.40,
+        ratio_weight: float = 0.18,
+        select_ratio_weight: Optional[float] = 0.05,
+        stage1_ratio_weight: float = 0.0,
     ) -> dict:
-        """Optimize GTA params via differentiable Imitator + BiSeNet + Centered OpenCLIP."""
+        """Optimize GTA params via differentiable Imitator + BiSeNet(ROI) + Centered CLIP + 16-d Ratios."""
         target_l = _target_gta_lightness(appearance)
         shortlist = _screen_diverse_parents(
             target_arcface=target_arcface,
@@ -200,14 +238,17 @@ class F2POptimizer:
             device=self.device,
             top_k=top_k,
             max_per_father=1,
+            v4_surrogate=self.v4_surrogate,
+            stage1_ratio_weight=stage1_ratio_weight,
         )
 
-        # Target 256x256 aligned crop & BiSeNet parsing reference (with Flip-TTA averaged probs)
+        # Target 256x256 aligned crop, BiSeNet parsing reference, and precomputed local organ ROI bundle
         crop_256 = crop_aligned_face_tight(target_rgb, target_landmarks_3d, out_size=256)
         with torch.no_grad():
             t_parse = self.parser_net.parse_rgb_numpy(crop_256)
             t_probs = t_parse["probs"]  # (1, 19, 256, 256)
             t_feat = t_parse["feat"]    # (1, 256, 32, 32)
+            roi_bundle = self.parser_net.build_organ_roi_bundle(t_probs)
 
         k = len(shortlist)
         m_oh = F.one_hot(
@@ -223,6 +264,12 @@ class F2POptimizer:
         t_clip_t = torch.from_numpy(_l2_norm(target_clip.astype(np.float32))).to(self.device).unsqueeze(0).expand(k, -1)
         t_probs_k = t_probs.expand(k, -1, -1, -1)
         t_feat_k = t_feat.expand(k, -1, -1, -1)
+
+        if target_ratios is not None:
+            tr_norm = np.clip((target_ratios.astype(np.float32) - self.ratio_mean) / self.ratio_std, -2.2, 2.2)
+            t_rat: Optional[torch.Tensor] = torch.from_numpy(tr_norm).to(self.device).unsqueeze(0).expand(k, -1)
+        else:
+            t_rat = None
 
         shape_min, shape_max = (0.45, 0.96) if self.gender == "male" else (0.04, 0.55)
 
@@ -251,6 +298,8 @@ class F2POptimizer:
             reg_weights[0, w_idx] = 1.00
 
         opt = torch.optim.Adam([raw_shape, raw_skin, raw_feats], lr=lr)
+        use_bf16_amp = self.device.type == "cuda" and torch.cuda.is_bf16_supported()
+        amp_dtype = torch.bfloat16 if use_bf16_amp else torch.float32
 
         for _ in range(steps):
             opt.zero_grad(set_to_none=True)
@@ -258,23 +307,41 @@ class F2POptimizer:
             sk = 0.05 + 0.90 * torch.sigmoid(raw_skin)
             feats = feat_max * torch.tanh(raw_feats)
 
-            with torch.amp.autocast(device_type=self.device.type, enabled=(self.device.type == "cuda")):
+            with torch.amp.autocast(device_type=self.device.type, dtype=amp_dtype, enabled=use_bf16_amp):
                 pred_img = self.imitator(m_oh, f_oh, sm, sk, feats)
                 # 1. Centered OpenCLIP loss (differentiable)
                 pred_clip = self.clip_ext.encode_tensor(pred_img)
                 pred_clip_c = F.normalize(pred_clip - self.clip_mean, dim=-1)
                 clip_cos = F.cosine_similarity(pred_clip_c, t_clip_t, dim=-1)
 
-                # 2. BiSeNet Face Parsing occlusion-aware organ loss (differentiable)
+                # 2. BiSeNet Face Parsing occlusion-aware organ loss + local ROI loss (differentiable)
                 pred_parse = self.parser_net(pred_img)
-                parse_loss = self.parser_net.compute_organ_loss(pred_parse, t_probs_k, t_feat_k)
+                parse_loss = self.parser_net.compute_organ_loss(
+                    pred_parse, t_probs_k, t_feat_k, roi_weight=roi_weight, roi_bundle=roi_bundle
+                )
+
+            # 3. Explicit 16-dim frontal geometric ratio constraint via frozen 10k v4 surrogate (FP32)
+            if t_rat is not None and ratio_weight > 0.0:
+                surr_out = self.v4_surrogate(m_oh, f_oh, sm, sk, feats)
+                rat_err = (
+                    F.smooth_l1_loss(surr_out["ratios_norm"], t_rat, reduction="none", beta=0.5) * self.ratio_mask
+                ).sum(dim=-1) / self.ratio_mask.sum()
+            else:
+                rat_err = torch.zeros(k, device=self.device, dtype=torch.float32)
 
             pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
             skin_loss = 3.0 * (pred_l - target_l_t) ** 2
             mix_coh = 0.35 * (sk - sm) ** 2
             feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
 
-            loss = clip_weight * (1.0 - clip_cos) + parse_weight * parse_loss + skin_loss + mix_coh + feat_reg
+            loss = (
+                clip_weight * (1.0 - clip_cos)
+                + parse_weight * parse_loss
+                + ratio_weight * rat_err
+                + skin_loss
+                + mix_coh
+                + feat_reg
+            )
             loss.sum().backward()
             opt.step()
 
@@ -282,22 +349,57 @@ class F2POptimizer:
             sm = shape_min + (shape_max - shape_min) * torch.sigmoid(raw_shape)
             sk = 0.05 + 0.90 * torch.sigmoid(raw_skin)
             feats = feat_max * torch.tanh(raw_feats)
-            with torch.amp.autocast(device_type=self.device.type, enabled=(self.device.type == "cuda")):
+            with torch.amp.autocast(device_type=self.device.type, dtype=amp_dtype, enabled=use_bf16_amp):
                 pred_img = self.imitator(m_oh, f_oh, sm, sk, feats)
                 pred_clip = self.clip_ext.encode_tensor(pred_img)
                 pred_clip_c = F.normalize(pred_clip - self.clip_mean, dim=-1)
                 clip_cos = F.cosine_similarity(pred_clip_c, t_clip_t, dim=-1)
                 pred_parse = self.parser_net(pred_img)
-                parse_loss = self.parser_net.compute_organ_loss(pred_parse, t_probs_k, t_feat_k)
+                base_parse_loss = self.parser_net.compute_organ_loss(
+                    pred_parse, t_probs_k, t_feat_k, roi_weight=0.0, roi_bundle=roi_bundle
+                )
+                roi_parse_loss = self.parser_net.compute_roi_organ_loss(
+                    pred_parse, t_probs_k, t_feat_k, roi_bundle=roi_bundle
+                )
 
+            if t_rat is not None:
+                surr_out = self.v4_surrogate(m_oh, f_oh, sm, sk, feats)
+                rat_err = (
+                    F.smooth_l1_loss(surr_out["ratios_norm"], t_rat, reduction="none", beta=0.5) * self.ratio_mask
+                ).sum(dim=-1) / self.ratio_mask.sum()
+            else:
+                rat_err = torch.zeros(k, device=self.device, dtype=torch.float32)
+
+            combined_parse_loss = base_parse_loss + float(roi_weight) * roi_parse_loss
             pred_l = (1.0 - sk) * m_l_t + sk * f_l_t
             skin_loss = 3.0 * (pred_l - target_l_t) ** 2
             mix_coh = 0.35 * (sk - sm) ** 2
             feat_reg = (reg_weights * (feats ** 2)).mean(dim=-1)
-            total_score = clip_weight * clip_cos - parse_weight * parse_loss - skin_loss - mix_coh - feat_reg
+            eff_sel_rat = float(ratio_weight if select_ratio_weight is None else min(ratio_weight, select_ratio_weight))
+            total_score = (
+                clip_weight * clip_cos
+                - parse_weight * combined_parse_loss
+                - eff_sel_rat * rat_err
+                - skin_loss
+                - mix_coh
+                - feat_reg
+            )
 
-            best_i = int(torch.argmax(total_score).item())
+            finite_mask = torch.isfinite(total_score)
+            if not bool(finite_mask.any().item()):
+                raise RuntimeError("F2POptimizer produced non-finite scores for all candidates")
+            if not bool(finite_mask.all().item()):
+                n_bad = int((~finite_mask).sum().item())
+                print(f"[F2POptimizer][WARN] {n_bad}/{k} candidates produced non-finite scores; ignoring them.")
+            safe_score = torch.where(finite_mask, total_score, torch.full_like(total_score, -1e9))
+            best_i = int(torch.argmax(safe_score).item())
             best_mid, best_fid, _, _ = shortlist[best_i]
+
+        vis_w = roi_bundle["vis_weights"][0].cpu().tolist()
+        roi_vis_dict = {spec[0]: round(float(vis_w[i]), 3) for i, spec in enumerate(ORGAN_ROI_SPECS)}
+
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
 
         return {
             "gender": self.gender,
@@ -307,9 +409,14 @@ class F2POptimizer:
             "skin_mix": round(float(sk[best_i].item()), 4),
             "face_features": [round(float(v), 4) for v in feats[best_i].cpu().tolist()],
             "imitator_clip_cos": round(float(clip_cos[best_i].item()), 4),
-            "imitator_parse_loss": round(float(parse_loss[best_i].item()), 4),
+            "imitator_parse_loss": round(float(base_parse_loss[best_i].item()), 4),
+            "imitator_roi_loss": round(float(roi_parse_loss[best_i].item()), 4),
+            "surrogate_ratio_err": round(float(rat_err[best_i].item()), 4),
+            "roi_vis_weights": roi_vis_dict,
             "target_gta_L": round(target_l, 4),
             "predicted_gta_L": round(float(pred_l[best_i].item()), 4),
             "screened_parents": k,
-            "mode": "f2p_imitator_v5",
+            "mode": "f2p_imitator_v5_1"
+            if (roi_weight > 0.0 or ratio_weight > 0.0 or stage1_ratio_weight > 0.0)
+            else "f2p_imitator_v5",
         }

@@ -117,19 +117,31 @@ def extract_directory_to_npz(
     skin_list: list[np.ndarray] = []
     det_scores: list[float] = []
 
+    geom_isotropic = True
     if incremental and out_path.exists():
-        old = np.load(out_path, allow_pickle=True)
-        old_ids = [str(s) for s in old["sample_ids"]]
-        existing_ids = set(old_ids)
-        sample_ids.extend(old_ids)
-        det_scores.extend(old["det_scores"].astype(np.float32).tolist())
-        if "arcface_embeddings" in old:
-            arcface_list.extend(list(old["arcface_embeddings"].astype(np.float32)))
-        if "geom_descriptors" in old:
-            geom_list.extend(list(old["geom_descriptors"].astype(np.float32)))
-        if "skin_descriptors" in old:
-            skin_list.extend(list(old["skin_descriptors"].astype(np.float32)))
-        image_paths = [p for p in image_paths if p.stem not in existing_ids]
+        with np.load(out_path, allow_pickle=True) as old:
+            old_ids = [str(s) for s in old["sample_ids"]]
+            existing_ids = set(old_ids)
+            pending_paths = [p for p in image_paths if p.stem not in existing_ids]
+            old_has_geom = "geom_descriptors" in old.files
+            old_isotropic = bool("geom_isotropic" in old.files and bool(old["geom_isotropic"]))
+            if old_has_geom and not old_isotropic:
+                if pending_paths:
+                    raise RuntimeError(
+                        f"Refusing --incremental merge into legacy non-isotropic feature cache '{out_path}': "
+                        "current MediaPipeLandmarkExtractor outputs isotropic (H/W-corrected) geometry. "
+                        "Please re-extract the full directory without --incremental to avoid mixing coordinate spaces."
+                    )
+                geom_isotropic = False
+            sample_ids.extend(old_ids)
+            det_scores.extend(old["det_scores"].astype(np.float32).tolist())
+            if "arcface_embeddings" in old.files:
+                arcface_list.extend(list(old["arcface_embeddings"].astype(np.float32)))
+            if old_has_geom:
+                geom_list.extend(list(old["geom_descriptors"].astype(np.float32)))
+            if "skin_descriptors" in old.files:
+                skin_list.extend(list(old["skin_descriptors"].astype(np.float32)))
+        image_paths = pending_paths
 
     owned_extractor = extractor is None
     if extractor is None and image_paths:
@@ -180,6 +192,8 @@ def extract_directory_to_npz(
         arrays["arcface_embeddings"] = np.stack([arcface_list[i] for i in order], axis=0).astype(np.float32)
     if geom_list:
         arrays["geom_descriptors"] = np.stack([geom_list[i] for i in order], axis=0).astype(np.float32)
+        if geom_isotropic:
+            arrays["geom_isotropic"] = np.array(True)
     if skin_list:
         arrays["skin_descriptors"] = np.stack([skin_list[i] for i in order], axis=0).astype(np.float32)
 
@@ -195,6 +209,7 @@ def extract_directory_to_npz(
         "failed_files": failed[:20],
         "arcface_dim": int(arrays["arcface_embeddings"].shape[1]) if "arcface_embeddings" in arrays else 0,
         "geom_dim": int(arrays["geom_descriptors"].shape[1]) if "geom_descriptors" in arrays else 0,
+        "geom_isotropic": bool(geom_isotropic) if "geom_descriptors" in arrays else False,
         "skin_dim": int(arrays["skin_descriptors"].shape[1]) if "skin_descriptors" in arrays else 0,
     }
     summary_path = out_path.with_suffix(".summary.json")
@@ -225,7 +240,8 @@ def main() -> int:
     if args.backfill_skin:
         if args.output is None or not args.output.exists():
             parser.error("--backfill-skin requires an existing --output .npz file")
-        npz = dict(np.load(args.output, allow_pickle=True))
+        with np.load(args.output, allow_pickle=True) as old_npz:
+            npz = {k: old_npz[k] for k in old_npz.files}
         sample_ids = [str(s) for s in npz["sample_ids"]]
         mp_ext = MediaPipeLandmarkExtractor()
         try:

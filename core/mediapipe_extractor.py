@@ -68,14 +68,26 @@ class MediaPipeResult:
     blendshapes: Optional[np.ndarray] = None  # (52,) float32
 
 
-def compute_canonical_geometry(landmarks_3d: np.ndarray) -> np.ndarray:
-    """Build a translation- and scale-invariant geometric descriptor from 3D landmarks.
+def compute_canonical_geometry(
+    landmarks_3d: np.ndarray,
+    image_shape: Optional[tuple[int, int]] = None,
+) -> np.ndarray:
+    """Build a translation-, scale-, and aspect-ratio-invariant geometric descriptor.
 
     Returns a 1D float32 vector of length 68*3 + 18 = 222:
       - 68 salient 3D landmarks centered at inter-ocular midpoint and scaled by IOD
       - 18 explicit facial proportion ratios normalized by inter-ocular distance (IOD)
+
+    When `image_shape=(H, W)` is provided, converts MediaPipe's `[0, 1]` normalized
+    `(x, y, z)` coordinates to isotropic metric coordinates `(x, y * H / W, z)` before
+    roll alignment and distance calculations so portrait vs landscape aspect ratios
+    never distort vertical facial proportions.
     """
-    pts = np.asarray(landmarks_3d, dtype=np.float32)
+    pts = np.asarray(landmarks_3d, dtype=np.float32).copy()
+    if image_shape is not None and len(image_shape) >= 2:
+        h, w = float(image_shape[0]), float(image_shape[1])
+        if h > 0.0 and w > 0.0:
+            pts[:, 1] *= h / w
     left_eye_center = 0.5 * (pts[_LEFT_EYE_OUTER] + pts[_LEFT_EYE_INNER])
     right_eye_center = 0.5 * (pts[_RIGHT_EYE_OUTER] + pts[_RIGHT_EYE_INNER])
     eye_mid = 0.5 * (left_eye_center + right_eye_center)
@@ -201,7 +213,7 @@ class MediaPipeLandmarkExtractor:
                 )
             return MediaPipeResult(
                 landmarks_3d=coords,
-                geom_descriptor=compute_canonical_geometry(coords),
+                geom_descriptor=compute_canonical_geometry(coords, image_shape=rgb.shape[:2]),
                 blendshapes=blendshapes,
             )
 
@@ -213,7 +225,7 @@ class MediaPipeLandmarkExtractor:
         coords = np.array([[p.x, p.y, p.z] for p in lm], dtype=np.float32)
         return MediaPipeResult(
             landmarks_3d=coords,
-            geom_descriptor=compute_canonical_geometry(coords),
+            geom_descriptor=compute_canonical_geometry(coords, image_shape=rgb.shape[:2]),
             blendshapes=None,
         )
 

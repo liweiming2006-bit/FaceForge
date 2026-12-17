@@ -17,6 +17,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -84,22 +85,26 @@ class GTACrossDomainSurrogate(nn.Module):
         }
 
 
-def _load_aligned_dataset(gender: str) -> dict[str, np.ndarray]:
+def _load_aligned_dataset(gender: str) -> dict[str, Any]:
     feat_path = PROJECT_ROOT / "models" / "cache" / f"gta_{gender}_features.npz"
     clip_path = PROJECT_ROOT / "models" / "cache" / f"gta_{gender}_clip.npz"
     raw_dir = PROJECT_ROOT / "datasets" / "gta" / "raw" / gender
 
-    feat_npz = np.load(feat_path, allow_pickle=True)
-    clip_npz = np.load(clip_path, allow_pickle=True)
-
-    clip_map = {str(sid): emb.astype(np.float32) for sid, emb in zip(clip_npz["sample_ids"], clip_npz["clip_embeddings"])}
+    with np.load(feat_path, allow_pickle=True) as feat_npz:
+        geom_isotropic = bool("geom_isotropic" in feat_npz.files and bool(feat_npz["geom_isotropic"]))
+        feat_sids = feat_npz["sample_ids"].copy()
+        feat_arcs = feat_npz["arcface_embeddings"].copy()
+        feat_geoms = feat_npz["geom_descriptors"].copy()
+    with np.load(clip_path, allow_pickle=True) as clip_npz:
+        clip_map = {
+            str(sid): emb.astype(np.float32)
+            for sid, emb in zip(clip_npz["sample_ids"], clip_npz["clip_embeddings"])
+        }
 
     m_idxs, f_idxs, s_mix, sk_mix, f_feats = [], [], [], [], []
     clips, ratios, arcs = [], [], []
 
-    for sid_raw, arc, geom in zip(
-        feat_npz["sample_ids"], feat_npz["arcface_embeddings"], feat_npz["geom_descriptors"]
-    ):
+    for sid_raw, arc, geom in zip(feat_sids, feat_arcs, feat_geoms):
         sid = str(sid_raw)
         if sid not in clip_map:
             continue
@@ -145,6 +150,7 @@ def _load_aligned_dataset(gender: str) -> dict[str, np.ndarray]:
         "ratios_norm": ratios_norm.astype(np.float32),
         "ratio_mean": ratio_mean,
         "ratio_std": ratio_std,
+        "ratios_isotropic": geom_isotropic,
         "arcface": np.stack(arcs, axis=0).astype(np.float32),
     }
 
@@ -257,6 +263,7 @@ def main() -> int:
             "clip_mean": data["clip_mean"],
             "ratio_mean": data["ratio_mean"],
             "ratio_std": data["ratio_std"],
+            "ratios_isotropic": bool(data["ratios_isotropic"]),
             "metrics": best_metrics,
         },
         out_path,

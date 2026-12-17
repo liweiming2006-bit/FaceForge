@@ -50,6 +50,20 @@ CORE_ORGAN_INDICES: tuple[int, ...] = (1, 2, 3, 4, 5, 10, 11, 12, 13)
 # Occluder classes on real photos that should not penalize a clean game face
 OCCLUDER_INDICES: tuple[int, ...] = (6, 16, 17, 18)
 
+# Local facial organ ROI specifications for focused bounding-box loss:
+# (name, class_indices, base_weight, pad_frac, min_visible_pixels_at_256)
+# Note: left/right brows & eyes are separated so unilateral hair/glasses occlusion
+# only attenuates the occluded side; mouth uses outer lips (12, 13) and omits inner
+# mouth (11) so smiling/teeth on real photos do not distort closed-mouth 3D faces.
+ORGAN_ROI_SPECS: tuple[tuple[str, tuple[int, ...], float, float, float], ...] = (
+    ("l_brow", (2,), 0.9, 0.045, 20.0),
+    ("r_brow", (3,), 0.9, 0.045, 20.0),
+    ("l_eye", (4,), 1.2, 0.045, 20.0),
+    ("r_eye", (5,), 1.2, 0.045, 20.0),
+    ("nose", (10,), 2.0, 0.035, 50.0),
+    ("mouth", (12, 13), 2.0, 0.040, 35.0),
+)
+
 
 def _conv3x3(in_planes: int, out_planes: int, stride: int = 1) -> nn.Conv2d:
     return nn.Conv2d(in_planes, out_planes, kernel_size=3, stride=stride, padding=1, bias=False)
@@ -287,11 +301,156 @@ class FaceParsingModel(nn.Module):
         t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().to(dev) / 255.0
         return self.forward(t)
 
+    @torch.no_grad()
+    def build_organ_roi_bundle(self, target_probs: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Precompute occlusion-aware local ROI bounding-box masks and visibility gates.
+
+        Operates directly on `(B, 19, H, W)` target probability maps with zero extra
+        backbone forward passes and negligible memory overhead (<2 MB for B=1, 256x256).
+        When `B=1`, returned tensors broadcast cleanly across any candidate batch `K`.
+        """
+        t_probs = target_probs.detach().float()
+        bsz, _, h, w = t_probs.shape
+        dev = t_probs.device
+
+        occ = t_probs[:, list(OCCLUDER_INDICES), :, :].sum(dim=1, keepdim=True)  # (B, 1, H, W)
+        valid_mask = (1.0 - occ).clamp(0.0, 1.0)
+
+        num_rois = len(ORGAN_ROI_SPECS)
+        roi_masks = torch.zeros((bsz, num_rois, h, w), device=dev, dtype=torch.float32)
+        roi_weights = torch.zeros((bsz, num_rois), device=dev, dtype=torch.float32)
+        vis_weights = torch.zeros((bsz, num_rois), device=dev, dtype=torch.float32)
+
+        area_scale = (h * w) / (256.0 * 256.0)
+
+        for b in range(bsz):
+            v_map = valid_mask[b, 0]
+            o_map = occ[b, 0]
+            for r, (_, cls_idxs, base_w, pad_frac, min_px_256) in enumerate(ORGAN_ROI_SPECS):
+                t_union = t_probs[b, list(cls_idxs), :, :].sum(dim=0)  # (H, W)
+                active = t_union > 0.15
+                if int(active.sum().item()) < 6:
+                    active = t_union > 0.05
+                if int(active.sum().item()) < 3:
+                    continue
+
+                ys, xs = torch.where(active)
+                pad_y = max(4, int(round(pad_frac * h)))
+                pad_x = max(4, int(round(pad_frac * w)))
+                y0 = max(0, int(ys.min().item()) - pad_y)
+                y1 = min(h, int(ys.max().item()) + pad_y + 1)
+                x0 = max(0, int(xs.min().item()) - pad_x)
+                x1 = min(w, int(xs.max().item()) + pad_x + 1)
+
+                roi_masks[b, r, y0:y1, x0:x1] = 1.0
+
+                t_box = t_union[y0:y1, x0:x1]
+                v_box = v_map[y0:y1, x0:x1]
+                o_box = o_map[y0:y1, x0:x1]
+
+                raw_mass = float(t_box.sum().item())
+                vis_mass = float((t_box * v_box).sum().item())
+                box_occ_frac = float(o_box.mean().item())
+
+                vis_ratio = vis_mass / max(raw_mass, 1e-4)
+                min_px = max(1.0, min_px_256 * area_scale)
+                mass_gate = min(1.0, vis_mass / min_px)
+                vis_w = max(0.0, min(1.0, vis_ratio * max(0.0, 1.0 - 0.5 * box_occ_frac) * mass_gate))
+
+                vis_weights[b, r] = vis_w
+                roi_weights[b, r] = base_w * vis_w
+
+        # Precompute channel-aligned valid ROI masks for fast vectorized loss computation:
+        # 7 channels (l_brow, r_brow, l_eye, r_eye, nose, u_lip, l_lip) mapped to the 6 ROIs.
+        chan_indices: list[int] = []
+        chan_roi_idx: list[int] = []
+        chan_scale: list[float] = []
+        for r, (_, cls_idxs, _, _, _) in enumerate(ORGAN_ROI_SPECS):
+            inv_n = 1.0 / float(len(cls_idxs))
+            for cid in cls_idxs:
+                chan_indices.append(cid)
+                chan_roi_idx.append(r)
+                chan_scale.append(inv_n)
+
+        roi_valid_masks = roi_masks * valid_mask  # (B, R, H, W)
+        chan_valid_masks = roi_valid_masks[:, chan_roi_idx, :, :]  # (B, 7, H, W)
+        chan_valid_areas = chan_valid_masks.sum(dim=(2, 3)).clamp_min(1.0)  # (B, 7)
+        chan_scale_t = torch.tensor(chan_scale, device=dev, dtype=torch.float32).unsqueeze(0)
+        chan_weights = roi_weights[:, chan_roi_idx] * chan_scale_t  # (B, 7)
+        base_weight_sum = sum(spec[2] for spec in ORGAN_ROI_SPECS)
+        overall_vis = (roi_weights.sum(dim=1) / max(base_weight_sum, 1e-4)).clamp(0.0, 1.0)  # (B,)
+
+        # Spatial attention map concentrating semantic feature loss on visible organ ROIs
+        # while retaining mild 0.20 weight on remaining valid face skin/jawline.
+        attn = (roi_masks * roi_weights.unsqueeze(-1).unsqueeze(-1)).sum(dim=1, keepdim=True)
+        attn_norm = attn / attn.amax(dim=(2, 3), keepdim=True).clamp_min(1.0)
+        spatial_attn = (0.20 + 0.80 * attn_norm) * valid_mask
+
+        return {
+            "valid_mask": valid_mask,
+            "roi_masks": roi_masks,
+            "roi_weights": roi_weights,
+            "vis_weights": vis_weights,
+            "overall_vis": overall_vis,
+            "spatial_attn": spatial_attn,
+            "chan_indices": chan_indices,
+            "chan_valid_masks": chan_valid_masks,
+            "chan_valid_areas": chan_valid_areas,
+            "chan_weights": chan_weights,
+        }
+
+    def compute_roi_organ_loss(
+        self,
+        pred_out: dict[str, torch.Tensor],
+        target_probs: torch.Tensor,
+        target_feat: Optional[torch.Tensor] = None,
+        roi_bundle: Optional[dict[str, torch.Tensor]] = None,
+    ) -> torch.Tensor:
+        """Local bounding-box weighted Soft-Dice + ROI-normalized L1 + ROI-focused feature loss -> `(B,)`."""
+        if roi_bundle is None:
+            roi_bundle = self.build_organ_roi_bundle(target_probs)
+
+        chan_indices = roi_bundle["chan_indices"]
+        chan_valid_masks = roi_bundle["chan_valid_masks"]  # (1|B, 7, H, W)
+        chan_valid_areas = roi_bundle["chan_valid_areas"]  # (1|B, 7)
+        chan_weights = roi_bundle["chan_weights"]          # (1|B, 7)
+        overall_vis = roi_bundle["overall_vis"]            # (1|B,)
+
+        p_r = pred_out["probs"][:, chan_indices, :, :].float() * chan_valid_masks  # (B, 7, H, W)
+        t_r = target_probs[:, chan_indices, :, :].float() * chan_valid_masks       # (B, 7, H, W)
+
+        # Vectorized local ROI Soft-Dice across all 7 organ channels
+        inter = (p_r * t_r).sum(dim=(2, 3))
+        denom = p_r.sum(dim=(2, 3)) + t_r.sum(dim=(2, 3)) + 1e-4
+        dice_c = 1.0 - (2.0 * inter + 1e-4) / denom  # (B, 7)
+
+        # Vectorized local ROI Soft-L1 normalized by each ROI's valid pixel area
+        l1_c = (p_r - t_r).abs().sum(dim=(2, 3)) / chan_valid_areas  # (B, 7)
+
+        w_sum = chan_weights.sum(dim=1).clamp_min(1e-4)
+        # Scale by overall facial organ visibility so heavily occluded photos (glasses/bangs)
+        # attenuate ROI pressure instead of renormalizing occluded mass onto remaining organs.
+        total = overall_vis * (((dice_c + 2.5 * l1_c) * chan_weights).sum(dim=1) / w_sum)
+
+        if target_feat is not None:
+            pf = F.normalize(pred_out["feat"].float(), dim=1)
+            tf = F.normalize(target_feat.float(), dim=1)
+            attn_ds = F.interpolate(
+                roi_bundle["spatial_attn"], size=pf.shape[-2:], mode="bilinear", align_corners=False
+            )
+            feat_cos = (pf * tf).sum(dim=1, keepdim=True)
+            roi_feat_loss = ((1.0 - feat_cos) * attn_ds).sum(dim=(1, 2, 3)) / attn_ds.sum(dim=(1, 2, 3)).clamp_min(1.0)
+            total = total + 0.5 * overall_vis * roi_feat_loss
+
+        return total
+
     def compute_organ_loss(
         self,
         pred_out: dict[str, torch.Tensor],
         target_probs: torch.Tensor,
         target_feat: Optional[torch.Tensor] = None,
+        roi_weight: float = 0.0,
+        roi_bundle: Optional[dict[str, torch.Tensor]] = None,
     ) -> torch.Tensor:
         """Occlusion-aware facial structure loss per batch element -> shape `(B,)`.
 
@@ -299,16 +458,22 @@ class FaceParsingModel(nn.Module):
           1. Weighted soft-Dice / L1 on the 9 core facial organ probability maps
              (excluding pixels where target has eyeglasses/hair/hat/cloth).
           2. Cosine distance on normalized BiSeNet fused semantic features.
+          3. Optional local eye/brow/nose/mouth ROI bounding-box weighted loss when
+             `roi_weight > 0` (defaults to 0.0 for full backward compatibility).
         """
-        pred_probs = pred_out["probs"]  # (B, 19, H, W)
+        pred_probs = pred_out["probs"].float()  # (B, 19, H, W)
+        t_probs = target_probs.float()
         # Valid spatial mask: ignore target occluders (glasses, hair, hat, cloth)
-        occ = target_probs[:, list(OCCLUDER_INDICES), :, :].sum(dim=1, keepdim=True)  # (B, 1, H, W)
-        valid_mask = (1.0 - occ).clamp(0.0, 1.0)
+        if roi_bundle is not None:
+            valid_mask = roi_bundle["valid_mask"]
+        else:
+            occ = t_probs[:, list(OCCLUDER_INDICES), :, :].sum(dim=1, keepdim=True)  # (B, 1, H, W)
+            valid_mask = (1.0 - occ).clamp(0.0, 1.0)
 
         # Restrict to core facial organs
         organ_idx = list(CORE_ORGAN_INDICES)
         p_org = pred_probs[:, organ_idx, :, :] * valid_mask
-        t_org = target_probs[:, organ_idx, :, :] * valid_mask
+        t_org = t_probs[:, organ_idx, :, :] * valid_mask
         w = self.organ_weights[:, organ_idx, :, :]  # (1, 9, 1, 1)
 
         # Soft Dice loss per organ (scale-invariant to small organs like eyes/lips/brows!)
@@ -326,11 +491,20 @@ class FaceParsingModel(nn.Module):
         total = dice_loss + 2.0 * l1_loss
 
         if target_feat is not None:
-            pf = F.normalize(pred_out["feat"], dim=1)
-            tf = F.normalize(target_feat, dim=1)
+            pf = F.normalize(pred_out["feat"].float(), dim=1)
+            tf = F.normalize(target_feat.float(), dim=1)
             valid_ds = F.interpolate(valid_mask, size=pf.shape[-2:], mode="bilinear", align_corners=False)
             feat_cos = (pf * tf).sum(dim=1, keepdim=True)
             feat_loss = ((1.0 - feat_cos) * valid_ds).sum(dim=(1, 2, 3)) / valid_ds.sum(dim=(1, 2, 3)).clamp_min(1.0)
             total = total + 0.5 * feat_loss
+
+        if roi_weight > 0.0:
+            roi_loss = self.compute_roi_organ_loss(
+                pred_out,
+                t_probs,
+                target_feat=target_feat,
+                roi_bundle=roi_bundle,
+            )
+            total = total + float(roi_weight) * roi_loss
 
         return total

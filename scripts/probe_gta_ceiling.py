@@ -51,7 +51,12 @@ from adapters.gta.config import (
     NUM_MOTHERS,
 )
 from adapters.gta.model import GTAForwardSurrogate
-from adapters.gta.optimizer import _load_parent_profiles, _target_gta_lightness
+from adapters.gta.optimizer import (
+    _LEGACY_GTA_STUDIO_H_OVER_W,
+    _VERTICAL_RATIO_INDICES,
+    _load_parent_profiles,
+    _target_gta_lightness,
+)
 from adapters.gta.predict import DEFAULT_FIVEM_OUTPUT_DIR, predict_photo
 from core.appearance import FaceAppearance, extract_face_appearance
 from core.extractor import FaceFeatureExtractor, load_image_rgb
@@ -196,7 +201,11 @@ class TrueEngineScorer:
         if cache_path.exists():
             npz = np.load(cache_path, allow_pickle=True)
             game_ratios = npz["geom_descriptors"][:, -18:].astype(np.float32)
-            self.ratio_std = np.maximum(game_ratios.std(axis=0), 1e-3)
+            r_std = np.maximum(game_ratios.std(axis=0), 1e-3).copy()
+            if not ("geom_isotropic" in npz.files and bool(npz["geom_isotropic"])):
+                for v_idx in _VERTICAL_RATIO_INDICES:
+                    r_std[v_idx] *= _LEGACY_GTA_STUDIO_H_OVER_W
+            self.ratio_std = r_std
         else:
             self.ratio_std = np.ones(18, dtype=np.float32) * 0.05
 
@@ -221,9 +230,9 @@ class TrueEngineScorer:
         ratio_diff = np.abs(render_ratios[idx] - self.target_ratios[idx]) / self.ratio_std[idx]
         ratio_err = float(np.mean(np.clip(ratio_diff, 0.0, 5.0)))
 
-        # Penalize accidental mid-blink frames captured by FiveM (eye_open / IOD drops sharply during blink)
+        # Penalize accidental mid-blink frames captured by FiveM (isotropic eye_open / IOD drops sharply during blink)
         render_eye_open = 0.5 * float(render_ratios[5] + render_ratios[6])
-        blink_penalty = 0.25 if render_eye_open < 0.075 else 0.0
+        blink_penalty = 0.25 if render_eye_open < 0.055 else 0.0
 
         # Illumination-consistent cheek median Lab L directly from the studio render
         render_app = extract_face_appearance(rgb, feats.landmarks_3d)

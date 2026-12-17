@@ -29,7 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from adapters.gta.appearance_mapping import map_appearance_to_gta
 from adapters.gta.f2p_optimizer import F2POptimizer
-from adapters.gta.optimizer import _FRONTAL_RATIO_MASK, optimize_gta_face
+from adapters.gta.optimizer import _FRONTAL_RATIO_MASK, _load_isotropic_ratio_stats, optimize_gta_face
 from core.appearance import extract_face_appearance
 from core.clip_extractor import FaceCLIPExtractor, crop_aligned_face_tight
 from core.extractor import FaceFeatureExtractor, load_image_rgb
@@ -77,8 +77,7 @@ def main() -> int:
     v4_ckpt_path = PROJECT_ROOT / "models" / "gta_v4_male_clip_surrogate.pt"
     v4_ckpt = torch.load(v4_ckpt_path, map_location="cpu", weights_only=False)
     clip_mean = v4_ckpt["clip_mean"].astype(np.float32)
-    ratio_mean = v4_ckpt["ratio_mean"].astype(np.float32)
-    ratio_std = np.maximum(v4_ckpt["ratio_std"].astype(np.float32), 1e-4)
+    ratio_mean, ratio_std = _load_isotropic_ratio_stats(v4_ckpt)
     ratio_mask = np.array(_FRONTAL_RATIO_MASK, dtype=np.float32)
 
     bridge = None

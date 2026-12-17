@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-14 23:26（北京时间）
+最后更新：2026-12-17 12:18（北京时间）
 
 ## 一、项目目标
 
@@ -244,8 +244,25 @@ D:\Projects\FaceForge\
       - 内脸 Centered CLIP（`iCLIP`）：`+0.1101` → **`+0.1627`**（**`+0.0526`，+47.8%**）
     - **目视质变亮点**：`01_selfie` 命中齐刘海 `77`、`02_leonardo` 命中经典中分 `80`（`iCLIP +0.148`）、`03_rdj` 命中刺头 `11` + 火枪手山羊胡 `8`（`hCLIP +0.088`，`iCLIP +0.036 → +0.186`）、`07_idris_elba` 命中军用短寸 `73`（`iCLIP +0.366` 创历史新高）、`11_jason_statham` 首次正确光头 `0`（`iCLIP -0.032 → +0.227`）、`13_keanu_reeves` 命中披肩长发 `15` + 凌乱全胡 `18`（`hDice +0.092`，`iCLIP +0.252`）、`10_pedro_pascal` 与 `14_bryan_cranston` 彻底消除误配翘尾八字胡 `21`；并在 `appearance_matcher.py` 补入小众编发/脏辫软先验惩罚（`MALE_HAIR_NICHE_PENALTY`），将 `12_tony_leung` 从误配编发 `81` 修正为短侧分 `18`（其余 13 张零回归）。
 
+- [x] **【方向 2 · 纯算法零采集】F2P `v5.1` 融合 16 维正面几何比例 + 五官局部 ROI 加权 + 纵横比与数值稳定性修复（2026-12-16 ~ 2026-12-17）**：
+  - **根因定位与修复（`core/mediapipe_extractor.py` / `core/extractor.py` / `adapters/gta/optimizer.py` / `adapters/gta/train_clip_surrogate.py`）**：
+    - 发现并修复 `compute_canonical_geometry` 直接在 MediaPipe 归一化 `[0,1]×[0,1]` 坐标算距离导致的**图像纵横比畸变 Bug**：GTA 棚拍图固定 `768×480`（`W/H=1.60`），而竖屏真人评测照 `W/H=0.51–0.83`，造成纵向比例（鼻长/睁眼度/眉高/人中/下巴高）系统性拉伸 **2.0×–3.2×**（z-score 偏离达 `-3σ ~ -7.5σ`）。
+    - 在 `core/mediapipe_extractor.py` 按 `image_shape=(H, W)` 还原各向同性坐标 `(x, y*H/W, z)`（单元测试不变性误差 `3.58e-7`）；在 `core/extractor.py` 中为新提取 `.npz` 写入 `geom_isotropic=True` 并禁止 `--incremental` 混写旧非各向同性缓存（统一改用 `with np.load`）；在 `adapters/gta/train_clip_surrogate.py` 透传 `ratios_isotropic` 标志；在 `adapters/gta/optimizer.py` 新增 `_load_isotropic_ratio_stats` 对旧 10k `v4` 代理纵向统计量乘 `480/768=0.625` 零重训兼容（20 张 GTA 图实测 z-score 偏差仅 `0.064σ`，14 张真人照几何 `mean|z|` 从 `3.1–3.6σ` 恢复至 `0.71–1.77σ`）；同步修正 `scripts/probe_gta_ceiling.py` 与 `scripts/eval_f2p_vs_v4.py` 的各向同性比例与眨眼阈值。
+  - **游戏无关局部五官 ROI 解析损失（`core/face_parsing.py`）**：
+    - 新增 `ORGAN_ROI_SPECS`（6 独立区域：`l_brow/r_brow/l_eye/r_eye/nose/mouth(u_lip+l_lip)`，剔除易受微笑露齿干扰的内口 `11`）、`build_organ_roi_bundle` 与 7 通道向量化 `compute_roi_organ_loss`（零额外 BiSeNet 前向、显存增量 `< 0.05 GB`）：在紧包围盒 + 外扩 margin 内计算局部 Soft-Dice + **按 ROI 有效面积归一化 Soft-L1**（解决全局 L1 被皮肤稀释 20–40× 问题）+ ROI 聚焦 32×32 语义特征损失；内置眼镜/刘海像素级掩码、单区域可见度门控（`01_selfie` 眼部自动降至 `0.05/0.07`、`10_pedro_pascal` 降至 `0.00/0.00`）及整脸可见度衰减因子 `overall_vis`。默认 `roi_weight=0.0` 保持完全向后兼容。
+  - **Stage-2 融合与底层 P0 数值稳定性加固（`adapters/gta/f2p_optimizer.py`）**：
+    - 常驻缓存冻结的 10k `v4` 代理（`GTACrossDomainSurrogate`）与各向同性比例统计量，在 Stage-2 融合 16 维正面显式几何比例（`_FRONTAL_RATIO_MASK` + `smooth_l1_loss(beta=0.5)`）与局部 ROI 解析损失；通过离线消融与真引擎迭代确定最佳平衡默认权重：**`parse_weight=0.35, roi_weight=0.40, ratio_weight=0.18, select_ratio_weight=0.05, stage1_ratio_weight=0.0`**（解析总预算与 `v5.0` 持平、梯度雕刻 `0.18` 与父母终选 `0.05` 解耦守住 Centered CLIP 人种锚点、单图末尾 `empty_cache()`，RTX 4060 峰值显存仅 `3.04 GB`）。
+    - **P0 稳定性补丁**：CUDA 优化与终评 `autocast` 由 FP16 升级为 `torch.bfloat16`（RTX 4060 原生支持，不支持时回退 FP32），消除无 `GradScaler` 下弱轴梯度下溢/溢出风险；`torch.argmax` 终选前增加 `torch.isfinite` 校验，屏蔽非有限候选（全非有限抛 `RuntimeError`）。
+  - **14 张全人种评测集终版 `bf16` 真 FiveM 实拍 A/B 验收（`scripts/eval_f2p_v51_ab.py` → `datasets/eval/f2p_v51_ab_14_comparison.png`，固定完全相同的【方向 1】新外观层图鉴，对比 `v5.0` vs `v5.1`）**：
+    - **5 项真引擎实拍指标全面胜出（`RatioErr` 14/14 全部下降）**：
+      - Centered CLIP（主指标）：`+0.1627` → **`+0.1777`**（**`+0.0150`，+9.2%**；剔除 `12_tony_leung` 基线偶发眨眼帧后 13 图均值 `+0.1632 → +0.1735`，**`+0.0103`**）
+      - BiSeNet ParseLoss（原口径）：`1.0598` → **`1.0326`**（**`-0.0273`**；13 无眨眼图 `1.0721 → 1.0315`，**`-0.0406`**）
+      - BiSeNet ROI-Parse（五官局部）：`1.0763` → **`1.0262`**（**`-0.0501`**；13 无眨眼图 `1.0850 → 1.0185`，**`-0.0665`**）
+      - 正面 16 维几何比例误差 `RatioErr`：`1.338` → **`1.036`**（**`-0.3025`，-22.6%**，**14/14 全员下降**；13 无眨眼图 `1.310 → 1.038`，**-20.8%**）
+      - ArcFace 辅助相似度：`+0.0193` → **`+0.0230`**（**`+0.0037`**）
+    - **目视与 OOD 验收**：全部 14 张通过 OOD 护栏（`min_sm=0.45`、`min_chin_low=-0.58`、`max_twist=0.06`、`mean|f|=0.213`），`04_al_pacino`（`clip +0.150 → +0.226`、`rat 1.24 → 0.56`）、`11_jason_statham`（`clip +0.159 → +0.226`）、`06_edison`（`clip +0.084 → +0.137`、`rat 0.78 → 0.66`）、`02_leonardo`（`clip +0.156 → +0.169`、`rat 1.05 → 0.80`）、`03_rdj`、`08_morgan_freeman`、`10_pedro_pascal`、`13_keanu_reeves` 五官比例与观感全面提升。
+
 ### 下一步（后续优化路线与近期规划，按当前推进顺序）
-1. **【方向 2 · 纯算法零采集】F2P Stage-2 融合显式几何比例 + 五官局部 ROI 加权**：在 `adapters/gta/f2p_optimizer.py` Stage 2 中合入 `v4` 代理的 16 维正面显式几何比例约束（`ratios_norm`）与眼/眉/鼻/口局部包围盒加权 Dice Loss，在保持神态优势的同时进一步压低 `rat` 几何误差。
-2. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
-3. **【方向 4 · 肤质细节】低透明度肤质叠加层**：按照片皮肤纹理适度映射 `Complexion (overlay 6)`、`Sun Damage (overlay 7)`、`Moles/Freckles (overlay 9)`（透明度 `0.15–0.35`），消除默认素模“平滑塑料感”。
-4. **女性分支与玩家前端封装**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线，并封装玩家可用的可视化 2D 网格对照卡前端。
+1. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
+2. **【方向 4 · 肤质细节】低透明度肤质叠加层**：按照片皮肤纹理适度映射 `Complexion (overlay 6)`、`Sun Damage (overlay 7)`、`Moles/Freckles (overlay 9)`（透明度 `0.15–0.35`），消除默认素模“平滑塑料感”。
+3. **女性分支与玩家前端封装**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线（全流程原生写入 `geom_isotropic=True` / `ratios_isotropic=True`），并封装玩家可用的可视化 2D 网格对照卡前端。

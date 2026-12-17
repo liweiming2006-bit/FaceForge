@@ -48,6 +48,24 @@ _FRONTAL_RATIO_MASK = [1.0] * 18
 _FRONTAL_RATIO_MASK[2] = 0.0
 _FRONTAL_RATIO_MASK[17] = 0.0
 
+# Indices among the 18 MediaPipe canonical ratios that measure vertical (Y-axis) distances.
+# Legacy 768x480 GTA studio caches extracted ratios in raw [0,1] coords before isotropic
+# (H/W) aspect-ratio correction; multiplying vertical stats by 480/768=0.625 converts
+# legacy checkpoint stats to exact isotropic space while leaving z-scores invariant.
+_VERTICAL_RATIO_INDICES = (1, 5, 6, 8, 9, 11, 12, 13, 16, 17)
+_LEGACY_GTA_STUDIO_H_OVER_W = 480.0 / 768.0
+
+
+def _load_isotropic_ratio_stats(ckpt: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Return `(ratio_mean, ratio_std)` in aspect-ratio-invariant isotropic space."""
+    ratio_mean = ckpt["ratio_mean"].astype(np.float32).copy()
+    ratio_std = np.maximum(ckpt["ratio_std"].astype(np.float32), 1e-4).copy()
+    if not bool(ckpt.get("ratios_isotropic", False)):
+        for idx in _VERTICAL_RATIO_INDICES:
+            ratio_mean[idx] *= _LEGACY_GTA_STUDIO_H_OVER_W
+            ratio_std[idx] *= _LEGACY_GTA_STUDIO_H_OVER_W
+    return ratio_mean, ratio_std
+
 # Skin lightness bounds [min_L, max_L] in GTA studio Lab space for legacy v3 fallback
 _TIER_PARENT_L_RANGE: dict[str, tuple[float, float]] = {
     "very_fair": (0.56, 0.75),
@@ -154,8 +172,7 @@ def _optimize_cross_domain_v4(
     t_clip = torch.from_numpy(_l2_norm(target_clip.astype(np.float32))).to(device).unsqueeze(0).expand(n_cand, -1)
     t_arc = torch.from_numpy(_l2_norm(target_arcface.astype(np.float32))).to(device).unsqueeze(0).expand(n_cand, -1)
 
-    ratio_mean = ckpt["ratio_mean"].astype(np.float32)
-    ratio_std = np.maximum(ckpt["ratio_std"].astype(np.float32), 1e-4)
+    ratio_mean, ratio_std = _load_isotropic_ratio_stats(ckpt)
     ratio_mask = torch.tensor(_FRONTAL_RATIO_MASK, device=device, dtype=torch.float32).unsqueeze(0)
     if target_ratios is not None:
         # Clamp extreme real-vs-GTA skull outliers to [-2.2, 2.2] std so ratios guide shape without distorting
