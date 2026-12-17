@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-17 14:15（北京时间）
+最后更新：2026-12-17 15:12（北京时间）
 
 ## 一、项目目标
 
@@ -272,7 +272,16 @@ D:\Projects\FaceForge\
     - 6 张年轻/柔光光滑肌样本（`01_selfie`、`03_rdj`、`04_al_pacino`、`06_edison`、`09_srk`、`11_statham`）全为 `off`，零误触发；
     - 8 张激活肤质层样本均值 Centered CLIP **`+0.1874 → +0.1900`（`+0.0026`）**、BiSeNet ParseLoss **`1.0534 → 1.0331`（`-0.0203`）**（14 图全量 `1.0612 → 1.0333`）；重点提升：`08_morgan_freeman`（`sd=5@20% mf=11@23%`）蜡像感明显减轻，CLIP **`+0.202 → +0.247`（`+0.045`）**；`05_geralt`（`sd=5@26% mf=11@24%`）三项指标同步提升（`clip +0.017`、`parse -0.031`、`arc +0.011`）；`07_idris_elba`（`mf=8@20%`）`clip +0.315 → +0.324`；全量 14 张目视零脏脸/麻子伪影。
 
+- [x] **仓库门面升级、`exp/f2p-likeness` 合入 `main` 与 Web 部署方案归档（2026-12-17）**：
+  - 生成 6 位跨人种/跨发型/跨年龄公开名人真引擎实拍展示横幅 `docs/assets/showcase_male_v51.jpg`（211.5 KB，不含个人自拍）；新增英文主版 `README.md`、简体中文版 `README.zh-CN.md`（含 Mermaid 架构图与 `v3 → v5.1 + 方向 4` 实拍演进表）与 MIT `LICENSE`。
+  - 将 `exp/f2p-likeness` 全部 9 个里程碑提交 fast-forward 合并并推送至 `main`（`5294fd2`）。
+  - 将阶段二全球化 Web 部署方案（方案 A：Cloudflare Pages 多语言前端 + 维基百科风 `文A` 切换器 + Modal Serverless L4 GPU + 常驻共享单例 `GTAInferenceService`）正式归档至 `docs/WEB_DEPLOYMENT_PLAN.md`（`1804994`），按当前决策先全力攻克 `v6.0` 神态与气质升级后再启动上线。
+
 ### 下一步（后续优化路线与近期规划，按当前推进顺序）
-1. **【Web 在线部署 · 方案 A】全球化双语 Web 上线**：依赖瘦身 + 共享单份 OpenCLIP/BiSeNet 常驻推理服务（`adapters/gta/service.py`）+ FastAPI/Modal Serverless L4 GPU + Cloudflare Pages 静态前端（维基百科风右上角 `文A` 多语言切换器 + 1:1 官方 GTA Online 11 项 2D 红点网格对照卡 + 高清长图导出 + 底部折叠 FiveM JSON）。
-2. **女性分支补齐**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线（全流程原生写入 `geom_isotropic=True` / `ratios_isotropic=True`），上线即无感解锁 Web 女性选项。
-3. **【方向 3 · 3D 立体度（V1.5 延后）】Z 轴侧脸深度解耦**：视玩家双图输入需求，利用 MediaPipe 3D 相对深度配合少量 `45°` 斜侧脸棚拍样本校准 4 项景深滑条。
+1. **【`v6.0` · 人物神态与气质专项升级】分阶段消融（P0 → P1 → P2）**：
+   - **P0**：启用本地现成 `genderage.onnx` 真实年龄 + 15 帧 `Ageing (overlay 3)` 实拍写实子集校准（修复 87 岁摩根·弗里曼零皱纹 / 20 岁小李子误加皱纹倒挂）；BiSeNet 纯净发色 + ~25 帧 GTA 自然色板真实 Lab 匹配与 `color + highlight` 花白双通道；启用 MediaPipe 52 维 `blendshapes` 微笑/眯眼几何比例去偏 + 浓胡须下颌降权。
+   - **P1**：在 `core/` 接入冻结 DINOv2 (`ViT-S/14`) 眉眼/眼窝/鼻根 T 区加权密集语义损失 + Stage-1 CSLS 去中心枢纽校正（打破 7/14 样本塌缩至同一父亲 `F=13` 的撞脸偏置）+ BiSeNet 背景中性灰替换后再进 CLIP。
+   - **P2**：4 项高信噪比神态主轴（`brow_h 6 / eye_open 11 / cheek_w 9 / jaw_w 13`）条件放宽至 `±0.75`（仅 `|z| > 1.2` 时）；实机盲测低透明眼窝阴影（`overlay 4, 8%–15%`，不自然则舍弃）。
+2. **【Web 在线部署 · 方案 A】全球化多语言 Web 上线**：完整方案已归档于 `docs/WEB_DEPLOYMENT_PLAN.md`，待 `v6.0` 验收后按档启动。
+3. **女性分支补齐**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线（全流程原生写入 `geom_isotropic=True` / `ratios_isotropic=True`），上线即无感解锁 Web 女性选项。
+4. **【方向 3 · 3D 立体度（V1.5 延后）】Z 轴侧脸深度解耦**：视玩家双图输入需求，利用 MediaPipe 3D 相对深度配合少量 `45°` 斜侧脸棚拍样本校准 4 项景深滑条。
