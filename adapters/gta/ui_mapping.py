@@ -96,6 +96,105 @@ def _to_pct(val_minus1_to_1: float) -> int:
     return int(round((clamped + 1.0) * 50.0))
 
 
+def build_gtao_card_payload(params: dict) -> dict:
+    """Build a language-agnostic structured GTA Online UI payload (IDs + normalized UI coords)."""
+    mother_id = int(params["mother"])
+    father_id = int(params["father"])
+    shape_mix = float(params["shape_mix"])
+    skin_mix = float(params["skin_mix"])
+    feats = [float(x) for x in params["face_features"]]
+
+    resemblance = (1.0 - shape_mix) if RESEMBLANCE_INVERT else shape_mix
+    skin_tone = (1.0 - skin_mix) if SKIN_TONE_INVERT else skin_mix
+
+    features_payload: list[dict] = []
+    for spec in GTAO_UI_CONTROLS:
+        key = spec.name.lower().replace(" ", "_")
+        xv = _apply_sign(feats[spec.x_index], spec.x_invert)
+        if spec.y_index is None:
+            features_payload.append(
+                {
+                    "key": key,
+                    "is_2d": False,
+                    "x_ui": round(float(max(-1.0, min(1.0, xv))), 4),
+                    "x_pct": _to_pct(xv),
+                    "y_ui": None,
+                    "y_pct": None,
+                }
+            )
+        else:
+            yv = _apply_sign(feats[spec.y_index], spec.y_invert)
+            features_payload.append(
+                {
+                    "key": key,
+                    "is_2d": True,
+                    "x_ui": round(float(max(-1.0, min(1.0, xv))), 4),
+                    "x_pct": _to_pct(xv),
+                    "y_ui": round(float(max(-1.0, min(1.0, yv))), 4),
+                    "y_pct": _to_pct(yv),
+                }
+            )
+
+    app_payload: Optional[dict] = None
+    app = params.get("appearance")
+    if isinstance(app, dict):
+        hr = app.get("hair", {})
+        eb = app.get("eyebrows", {})
+        fh = app.get("facial_hair", {})
+        ag = app.get("ageing", {})
+        cx = app.get("complexion", {"style": 255, "opacity": 0.0})
+        sd = app.get("sun_damage", {"style": 255, "opacity": 0.0})
+        mf = app.get("moles_freckles", {"style": 255, "opacity": 0.0})
+        hair_drawable = int(hr.get("drawable", 0))
+        app_payload = {
+            "eye_color_id": int(app.get("eye_color", 5)),
+            "hair": {
+                "drawable": hair_drawable,
+                "color_id": int(hr.get("color", 0)),
+                "requires_barbershop": hair_drawable >= 72,
+            },
+            "eyebrows": {
+                "style_id": int(eb.get("style", 0)),
+                "opacity_pct": int(round(float(eb.get("opacity", 1.0)) * 100)),
+                "color_id": int(eb.get("color", 1)),
+            },
+            "facial_hair": {
+                "style_id": int(fh.get("style", 255)),
+                "opacity_pct": int(round(float(fh.get("opacity", 0.0)) * 100)),
+                "color_id": int(fh.get("color", 1)),
+            },
+            "ageing": {
+                "style_id": int(ag.get("style", 255)),
+                "opacity_pct": int(round(float(ag.get("opacity", 0.0)) * 100)),
+            },
+            "complexion": {
+                "style_id": int(cx.get("style", 255)),
+                "opacity_pct": int(round(float(cx.get("opacity", 0.0)) * 100)),
+            },
+            "sun_damage": {
+                "style_id": int(sd.get("style", 255)),
+                "opacity_pct": int(round(float(sd.get("opacity", 0.0)) * 100)),
+            },
+            "moles_freckles": {
+                "style_id": int(mf.get("style", 255)),
+                "opacity_pct": int(round(float(mf.get("opacity", 0.0)) * 100)),
+            },
+        }
+
+    return {
+        "game": "gta",
+        "gender": str(params.get("gender", "male")),
+        "heritage": {
+            "mother_id": mother_id,
+            "father_id": father_id,
+            "resemblance_pct": int(round(resemblance * 100)),
+            "skin_tone_pct": int(round(skin_tone * 100)),
+        },
+        "features": features_payload,
+        "appearance": app_payload,
+    }
+
+
 def format_gtao_card(params: dict) -> str:
     """Format predicted GTA parameters into a readable GTA Online manual-input card."""
     mother_id = int(params["mother"])
@@ -152,12 +251,30 @@ def format_gtao_card(params: dict) -> str:
         )
         ag = app.get("ageing", {})
         lines.append(
-            f"  - Ageing      : {ag.get('name', '?')} (ID {ag.get('style', 255)}, "
+            f"  - Ageing (衰老)         : {ag.get('name', '?')} (ID {ag.get('style', 255)}, "
             f"opacity {int(round(float(ag.get('opacity', 0.0)) * 100))}%)"
         )
+        cx = app.get("complexion")
+        if isinstance(cx, dict):
+            lines.append(
+                f"  - Complexion (面色)     : {cx.get('name', '?')} (ID {cx.get('style', 255)}, "
+                f"opacity {int(round(float(cx.get('opacity', 0.0)) * 100))}%)"
+            )
+        sd = app.get("sun_damage")
+        if isinstance(sd, dict):
+            lines.append(
+                f"  - Sun Damage (晒伤肌理) : {sd.get('name', '?')} (ID {sd.get('style', 255)}, "
+                f"opacity {int(round(float(sd.get('opacity', 0.0)) * 100))}%)"
+            )
+        mf = app.get("moles_freckles")
+        if isinstance(mf, dict):
+            lines.append(
+                f"  - Moles/Freckles (痣斑) : {mf.get('name', '?')} (ID {mf.get('style', 255)}, "
+                f"opacity {int(round(float(mf.get('opacity', 0.0)) * 100))}%)"
+            )
         hr = app.get("hair", {})
         lines.append(
-            f"  - Hair        : {hr.get('name', '?')} (drawable {hr.get('drawable', 0)}, "
+            f"  - Hair (发型)           : {hr.get('name', '?')} (drawable {hr.get('drawable', 0)}, "
             f"color {hr.get('color_name', '?')})"
         )
 

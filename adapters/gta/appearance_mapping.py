@@ -68,6 +68,90 @@ _AGEING_STYLES: tuple[tuple[float, int, str], ...] = (
     (1.01, 3, "Worry Lines"),
 )
 
+# Subtle natural skin texture overlays (capped strictly at 0.15..0.35 opacity):
+#   overlayId = 6: Complexion (rosy cheeks / flush)
+#   overlayId = 7: Sun Damage (uneven / textured / rugged skin grain)
+#   overlayId = 9: Moles & Freckles (occasional / beauty marks / sun kissed)
+_SKIN_OVERLAY_OPACITY_MIN = 0.15
+_SKIN_OVERLAY_OPACITY_MAX = 0.35
+
+
+def _map_skin_overlays(appearance: FaceAppearance) -> tuple[dict, dict, dict]:
+    """Map universal skin texture scores to conservative low-opacity GTA overlays (6, 7, 9)."""
+    red = float(getattr(appearance, "skin_redness_score", 0.0))
+    rough = float(getattr(appearance, "skin_roughness_score", 0.0))
+    spot = float(getattr(appearance, "skin_spot_score", 0.0))
+
+    # 1. Complexion (overlay 6): skip pink blush on dark skin where GTA rosy overlay looks unnatural
+    if appearance.skin_tone_tier == "dark" or red < 0.35:
+        complexion = {"style": 255, "name": "None / 无", "opacity": 0.0}
+    elif red < 0.65:
+        t = (red - 0.35) / 0.30
+        complexion = {
+            "style": 0,
+            "name": "Rosy Cheeks / 红润脸颊",
+            "opacity": round(float(_SKIN_OVERLAY_OPACITY_MIN + t * 0.09), 2),
+        }
+    else:
+        t = min(1.0, (red - 0.65) / 0.35)
+        complexion = {
+            "style": 2,
+            "name": "Hot Flush / 自然泛红",
+            "opacity": round(float(0.20 + t * 0.10), 2),
+        }
+
+    # 2. Sun Damage (overlay 7): natural pore / weathered skin grain
+    if rough < 0.25:
+        sun_damage = {"style": 255, "name": "None / 无", "opacity": 0.0}
+    elif rough < 0.50:
+        t = (rough - 0.25) / 0.25
+        sun_damage = {
+            "style": 0,
+            "name": "Uneven / 轻微肤质不均",
+            "opacity": round(float(_SKIN_OVERLAY_OPACITY_MIN + t * 0.09), 2),
+        }
+    elif rough < 0.78:
+        t = (rough - 0.50) / 0.28
+        sun_damage = {
+            "style": 5,
+            "name": "Textured / 自然肌理",
+            "opacity": round(float(0.20 + t * 0.08), 2),
+        }
+    else:
+        t = min(1.0, (rough - 0.78) / 0.22)
+        sun_damage = {
+            "style": 7,
+            "name": "Rugged / 沧桑风霜",
+            "opacity": round(float(0.24 + t * 0.08), 2),
+        }
+
+    # 3. Moles & Freckles (overlay 9): localized beauty marks / freckles / age spots
+    if spot < 0.30:
+        moles_freckles = {"style": 255, "name": "None / 无", "opacity": 0.0}
+    elif spot < 0.58:
+        t = (spot - 0.30) / 0.28
+        moles_freckles = {
+            "style": 11,
+            "name": "Occasional / 偶发小痣",
+            "opacity": round(float(_SKIN_OVERLAY_OPACITY_MIN + t * 0.09), 2),
+        }
+    elif spot < 0.85:
+        t = (spot - 0.58) / 0.27
+        moles_freckles = {
+            "style": 8,
+            "name": "Beauty Marks / 零星浅痣",
+            "opacity": round(float(0.20 + t * 0.08), 2),
+        }
+    else:
+        t = min(1.0, (spot - 0.85) / 0.15)
+        moles_freckles = {
+            "style": 7,
+            "name": "Sun Kissed / 日晒淡斑",
+            "opacity": round(float(min(_SKIN_OVERLAY_OPACITY_MAX, 0.24 + t * 0.11)), 2),
+        }
+
+    return complexion, sun_damage, moles_freckles
+
 
 def map_appearance_to_gta(
     appearance: FaceAppearance,
@@ -75,6 +159,7 @@ def map_appearance_to_gta(
     region_sig: Optional["AppearanceRegionSignature"] = None,
     matcher: Optional["GTAAppearanceMatcher"] = None,
     use_visual_atlas: bool = True,
+    use_skin_overlays: bool = True,
 ) -> dict:
     """Map game-agnostic FaceAppearance (+ optional regional signatures) to GTA Online / FiveM IDs.
 
@@ -152,6 +237,13 @@ def map_appearance_to_gta(
     if age_id != 255:
         age_opacity = round(float(max(0.25, min(0.85, (appearance.ageing_score - 0.20) * 1.1))), 2)
 
+    if use_skin_overlays:
+        complexion, sun_damage, moles_freckles = _map_skin_overlays(appearance)
+    else:
+        complexion = {"style": 255, "name": "None / 无", "opacity": 0.0}
+        sun_damage = {"style": 255, "name": "None / 无", "opacity": 0.0}
+        moles_freckles = {"style": 255, "name": "None / 无", "opacity": 0.0}
+
     return {
         "eye_color": eye_id,
         "eye_color_name": eye_name,
@@ -174,6 +266,9 @@ def map_appearance_to_gta(
             "name": age_name,
             "opacity": age_opacity,
         },
+        "complexion": complexion,
+        "sun_damage": sun_damage,
+        "moles_freckles": moles_freckles,
         "hair": {
             "drawable": hair_drawable,
             "name": hair_style_name,
@@ -188,6 +283,9 @@ def map_appearance_to_gta(
             "relative_skin_lightness": appearance.relative_skin_lightness,
             "facial_hair_style": appearance.facial_hair_style,
             "ageing_score": appearance.ageing_score,
+            "skin_redness_score": float(getattr(appearance, "skin_redness_score", 0.0)),
+            "skin_roughness_score": float(getattr(appearance, "skin_roughness_score", 0.0)),
+            "skin_spot_score": float(getattr(appearance, "skin_spot_score", 0.0)),
             "has_bangs": appearance.has_bangs,
         },
     }

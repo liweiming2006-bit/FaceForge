@@ -695,6 +695,24 @@ local function applyAppearanceParams(ped, gender, app)
         SetPedHeadOverlay(ped, 3, style, opacity)
     end
 
+    if app.complexion then
+        local style = tonumber(app.complexion.style) or 255
+        local opacity = (tonumber(app.complexion.opacity) or 0.0) + 0.0
+        SetPedHeadOverlay(ped, 6, style, opacity)
+    end
+
+    if app.sun_damage then
+        local style = tonumber(app.sun_damage.style) or 255
+        local opacity = (tonumber(app.sun_damage.opacity) or 0.0) + 0.0
+        SetPedHeadOverlay(ped, 7, style, opacity)
+    end
+
+    if app.moles_freckles then
+        local style = tonumber(app.moles_freckles.style) or 255
+        local opacity = (tonumber(app.moles_freckles.opacity) or 0.0) + 0.0
+        SetPedHeadOverlay(ped, 9, style, opacity)
+    end
+
     if app.hair then
         local drawable = tonumber(app.hair.drawable) or (HAIR_DRAWABLE[gender] or 0)
         local color = tonumber(app.hair.color) or 0

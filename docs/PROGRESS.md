@@ -1,6 +1,6 @@
 # FaceForge 开发记录
 
-最后更新：2026-12-17 12:18（北京时间）
+最后更新：2026-12-17 14:15（北京时间）
 
 ## 一、项目目标
 
@@ -262,7 +262,17 @@ D:\Projects\FaceForge\
       - ArcFace 辅助相似度：`+0.0193` → **`+0.0230`**（**`+0.0037`**）
     - **目视与 OOD 验收**：全部 14 张通过 OOD 护栏（`min_sm=0.45`、`min_chin_low=-0.58`、`max_twist=0.06`、`mean|f|=0.213`），`04_al_pacino`（`clip +0.150 → +0.226`、`rat 1.24 → 0.56`）、`11_jason_statham`（`clip +0.159 → +0.226`）、`06_edison`（`clip +0.084 → +0.137`、`rat 0.78 → 0.66`）、`02_leonardo`（`clip +0.156 → +0.169`、`rat 1.05 → 0.80`）、`03_rdj`、`08_morgan_freeman`、`10_pedro_pascal`、`13_keanu_reeves` 五官比例与观感全面提升。
 
+- [x] **【方向 4 · 肤质细节】低透明度肤质叠加层（`Complexion / Sun Damage / Moles & Freckles`）落地与 14 张真 FiveM 实拍 A/B 验收（2026-12-17）**：
+  - **游戏无关肤质统计（`core/appearance.py`）**：在严格避开镜框下缘（`118/119`）与下颌胡须区（`212/214`）的纯中颊安全区新增 3 项光照/分辨率鲁棒指标：`skin_redness_score`（相对 `a*` 红润偏移与空间方差）、`skin_roughness_score`（120px 尺度带通 DoG `σ=0.8 vs 2.6` 肌理粗糙度 + 分辨率门控）、`skin_spot_score`（局部 `L*` 正向暗点密度，防高光与胡茬干扰）。
+  - **GTA 保守低透明映射与实机接入**：
+    - `adapters/gta/appearance_mapping.py`：新增 `use_skin_overlays=True` 开关，将 3 项指标映射至官方写实子集 `Complexion (overlay 6: 0/2)`（深肤自动屏蔽防粉红腮红违和）、`Sun Damage (overlay 7: 0/5/7)`、`Moles/Freckles (overlay 9: 11/8/7)`，透明度严格封顶在 **`0.15–0.35`**（14 张基准集实测落在 `16%–28%`）。
+    - `adapters/gta/ui_mapping.py`：双语对照卡新增 3 项肤质层展示，并新增语言无关结构化输出函数 `build_gtao_card_payload(params)`（含归一化 2D 坐标与 DLC 理发店标记，为阶段二 Web 多语言前端直连就绪）。
+    - `fivem-server-data/resources/[local]/faceforge_collector/client.lua`：`applyAppearanceParams` 新增应用 overlay `6/7/9`（保留自动复位且不污染 `ff_collect` 素模采集棚）。
+  - **14 张全人种评测集真 FiveM 实拍 A/B 验收（`scripts/eval_skin_overlay_ab.py` → `datasets/eval/skin_overlay_ab_14_comparison.png`，固定同款 `v5.1` 五官与图鉴外观，采用分阶段显存释放 + 几何增量缓存）**：
+    - 6 张年轻/柔光光滑肌样本（`01_selfie`、`03_rdj`、`04_al_pacino`、`06_edison`、`09_srk`、`11_statham`）全为 `off`，零误触发；
+    - 8 张激活肤质层样本均值 Centered CLIP **`+0.1874 → +0.1900`（`+0.0026`）**、BiSeNet ParseLoss **`1.0534 → 1.0331`（`-0.0203`）**（14 图全量 `1.0612 → 1.0333`）；重点提升：`08_morgan_freeman`（`sd=5@20% mf=11@23%`）蜡像感明显减轻，CLIP **`+0.202 → +0.247`（`+0.045`）**；`05_geralt`（`sd=5@26% mf=11@24%`）三项指标同步提升（`clip +0.017`、`parse -0.031`、`arc +0.011`）；`07_idris_elba`（`mf=8@20%`）`clip +0.315 → +0.324`；全量 14 张目视零脏脸/麻子伪影。
+
 ### 下一步（后续优化路线与近期规划，按当前推进顺序）
-1. **【方向 3 · 3D 立体度】Z 轴侧脸深度解耦**：利用 MediaPipe 3D 相对深度（或轻量 3DMM 先验）配合少量 `45°` 斜侧脸棚拍样本，解耦校准鼻梁高、鼻尖长、眉骨深、下巴前突 4 项景深滑条。
-2. **【方向 4 · 肤质细节】低透明度肤质叠加层**：按照片皮肤纹理适度映射 `Complexion (overlay 6)`、`Sun Damage (overlay 7)`、`Moles/Freckles (overlay 9)`（透明度 `0.15–0.35`），消除默认素模“平滑塑料感”。
-3. **女性分支与玩家前端封装**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线（全流程原生写入 `geom_isotropic=True` / `ratios_isotropic=True`），并封装玩家可用的可视化 2D 网格对照卡前端。
+1. **【Web 在线部署 · 方案 A】全球化双语 Web 上线**：依赖瘦身 + 共享单份 OpenCLIP/BiSeNet 常驻推理服务（`adapters/gta/service.py`）+ FastAPI/Modal Serverless L4 GPU + Cloudflare Pages 静态前端（维基百科风右上角 `文A` 多语言切换器 + 1:1 官方 GTA Online 11 项 2D 红点网格对照卡 + 高清长图导出 + 底部折叠 FiveM JSON）。
+2. **女性分支补齐**：先跑 `ff_collect female 3` 验证服装外观，再采 `ff_collect_parents female` + `ff_collect female 10000` + 女性外观图鉴复现完整 F2P 管线（全流程原生写入 `geom_isotropic=True` / `ratios_isotropic=True`），上线即无感解锁 Web 女性选项。
+3. **【方向 3 · 3D 立体度（V1.5 延后）】Z 轴侧脸深度解耦**：视玩家双图输入需求，利用 MediaPipe 3D 相对深度配合少量 `45°` 斜侧脸棚拍样本校准 4 项景深滑条。

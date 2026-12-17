@@ -24,6 +24,9 @@ _LEFT_CHEEK = (50, 101, 118, 119, 123, 205, 206)
 _RIGHT_CHEEK = (280, 330, 347, 348, 352, 425, 426)
 # Strictly interior skin landmarks (inner cheeks + nose bridge, far from hairline/side-hair/beard)
 _INNER_SKIN_HIGHLIGHT = (50, 101, 118, 119, 205, 280, 330, 347, 348, 425, 6, 197, 195, 5, 4)
+# Mid-cheek safe skin zones (below glasses lower rim 118/119, above jawline beard 212/214)
+_MID_CHEEK_L = (50, 101, 205, 123, 187)
+_MID_CHEEK_R = (280, 330, 425, 352, 411)
 _FOREHEAD = (10, 151, 9, 108, 337)
 _LEFT_BROW = (70, 63, 105, 66, 107)
 _RIGHT_BROW = (300, 293, 334, 296, 336)
@@ -71,6 +74,11 @@ class FaceAppearance:
     hair_color_rgb: list[int]
     hair_color_category: str  # "black", "dark_brown", "brown", "light_brown", "blonde", "red", "grey", "white"
     has_bangs: bool
+
+    # Fine skin texture / pigmentation attributes (0..1, default 0.0 for backward compat)
+    skin_redness_score: float = 0.0    # Cheek flush / uneven redness
+    skin_roughness_score: float = 0.0  # Band-pass pore / sun-weathering skin grain
+    skin_spot_score: float = 0.0       # Localized dark freckles / moles / age spots
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -340,6 +348,63 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
     ageing_raw = (under_eye_tex / cheek_tex - 1.05) / 1.5
     ageing_score = float(np.clip(ageing_raw, 0.0, 1.0))
 
+    # 5b. Fine skin texture & pigmentation (strictly mid-cheeks, immune to glasses rims, beard & low-res JPEG noise)
+    res_gate = float(np.clip((eye_span - 40.0) / 50.0, 0.0, 1.0))
+    safe_skin_lab = np.concatenate(
+        [
+            _sample_points_patches(work_lab, pts, _MID_CHEEK_L, r_small),
+            _sample_points_patches(work_lab, pts, _MID_CHEEK_R, r_small),
+        ],
+        axis=0,
+    )
+    a_vals = safe_skin_lab[:, 1]
+    b_vals = safe_skin_lab[:, 2]
+    a_med = float(np.median(a_vals))
+    b_med = float(np.median(b_vals))
+    # Relative redness (a* excess over warm yellow b*) + spatial cheek blush variation
+    a_excess = max(0.0, a_med - 0.50 * max(b_med, 0.0) - 0.048)
+    a_var = float(np.std(a_vals))
+    red_raw = (a_excess / 0.075) * 0.70 + max(0.0, (a_var - 0.018) / 0.035) * 0.30
+    skin_redness_score = float(np.clip(red_raw, 0.0, 1.0))
+
+    # Band-pass DoG (sigma 0.8 vs 2.6 at eye_span=120px) isolates biological pore/weathering grain
+    # while rejecting 1px compression noise and smooth lighting gradients.
+    gray_f = work_gray.astype(np.float32)
+    dog_map = np.abs(cv2.GaussianBlur(gray_f, (0, 0), 0.8) - cv2.GaussianBlur(gray_f, (0, 0), 2.6))
+    dog_px = np.concatenate(
+        [
+            _sample_points_patches(dog_map[:, :, None], pts, _MID_CHEEK_L, r_small)[:, 0],
+            _sample_points_patches(dog_map[:, :, None], pts, _MID_CHEEK_R, r_small)[:, 0],
+        ],
+        axis=0,
+    )
+    if len(dog_px) >= 10:
+        d_ord = np.sort(dog_px)
+        cheek_dog = float(np.mean(d_ord[int(len(d_ord) * 0.10) : max(1, int(len(d_ord) * 0.85))]))
+    else:
+        cheek_dog = 0.0
+    skin_roughness_score = float(np.clip(((cheek_dog - 1.55) / 3.8) * res_gate, 0.0, 1.0))
+
+    # Localized dark spots (freckles / moles / age spots): positive-only local L* dip vs smooth background
+    l_chan = work_lab[:, :, 0]
+    dark_dip = np.maximum(0.0, cv2.GaussianBlur(l_chan, (0, 0), 3.5) - cv2.GaussianBlur(l_chan, (0, 0), 0.7))
+    dip_px = np.concatenate(
+        [
+            _sample_points_patches(dark_dip[:, :, None], pts, _MID_CHEEK_L, r_small)[:, 0],
+            _sample_points_patches(dark_dip[:, :, None], pts, _MID_CHEEK_R, r_small)[:, 0],
+        ],
+        axis=0,
+    )
+    if len(dip_px) >= 10:
+        spot_frac = float(np.mean(dip_px > 0.030))
+        spot_p95 = float(np.percentile(dip_px, 95))
+        spot_raw = (
+            max(0.0, (spot_frac - 0.045) / 0.22) * 0.65 + max(0.0, (spot_p95 - 0.028) / 0.055) * 0.35
+        ) * res_gate
+    else:
+        spot_raw = 0.0
+    skin_spot_score = float(np.clip(spot_raw, 0.0, 1.0))
+
     # 6. Hair color & bangs detection (sample above forehead landmark 10)
     wh, ww = work_rgb.shape[:2]
     top_x = float(pts[10, 0]) * ww
@@ -388,4 +453,7 @@ def extract_face_appearance(rgb_image: np.ndarray, landmarks_3d: np.ndarray) -> 
         hair_color_rgb=[int(round(float(v))) for v in hair_med_rgb],
         hair_color_category=hair_cat,
         has_bangs=has_bangs,
+        skin_redness_score=round(skin_redness_score, 4),
+        skin_roughness_score=round(skin_roughness_score, 4),
+        skin_spot_score=round(skin_spot_score, 4),
     )
